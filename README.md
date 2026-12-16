@@ -8,7 +8,7 @@ Phoenix is a fork of [Outpost](https://github.com/angelolandingin-dev/outpost) t
 | --- | --- | --- |
 | Config | `%APPDATA%\om-receiver` | `%APPDATA%\outpost-phoenix` |
 | Profile / history | Output Messenger's shared profile | `%APPDATA%\OutpostPhoenix\Profiles\<USER>` (own OM.db3 / OMLog.db3) |
-| Default server | Output Messenger server | `127.0.0.1:14121` (your `outpost-server`) |
+| Default server | Output Messenger server | `127.0.0.1:15121` (your `outpost-server`) |
 | Single-instance mutex | `Local\OutpostSingleInstanceMutex` | `Local\OutpostPhoenixSingleInstanceMutex` |
 | Taskbar AppUserModelID | `Outpost.Desktop.Client` | `OutpostPhoenix.Desktop.Client` |
 | Window / tray classes | `Outpost*` | `OutpostPhoenix*` |
@@ -19,7 +19,7 @@ Because the profile root, windows, mutex, AUMID and install path are all distinc
 
 ## Status
 
-Early bootstrap: identity separation is complete; protocol/server work continues in [outpost-server](https://github.com/angelolandingin-dev/outpost-server). The client speaks the same XMPP-style protocol as Outpost; point it at `127.0.0.1:14121` or set the host/port in the login screen.
+Early bootstrap: identity separation is complete; protocol/server work continues in [outpost-server](https://github.com/angelolandingin-dev/outpost-server). The client speaks the same XMPP-style protocol as Outpost; point it at `127.0.0.1:15121` or set the host/port in the login screen.
 
 ## Build
 

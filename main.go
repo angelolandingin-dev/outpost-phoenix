@@ -4,6 +4,7 @@ import (
 	"embed"
 	"log"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/wailsapp/wails/v2"
@@ -64,10 +65,22 @@ func main() {
 			app,
 		},
 		Windows: &windows.Options{
-			Theme: windows.Dark,
+			Theme:               windows.Dark,
+			WebviewUserDataPath: webviewUserDataPath(),
 		},
 	})
 	if err != nil {
 		log.Fatal(err)
 	}
+}
+
+func webviewUserDataPath() string {
+	appData, err := os.UserConfigDir()
+	if err != nil || appData == "" {
+		appData = os.Getenv("APPDATA")
+	}
+	if appData == "" {
+		appData = os.TempDir()
+	}
+	return filepath.Join(appData, "outpost-phoenix", "WebView2")
 }

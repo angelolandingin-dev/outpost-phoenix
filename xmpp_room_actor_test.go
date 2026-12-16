@@ -12,12 +12,12 @@ func TestRoomActorLabel(t *testing.T) {
 		fu   string
 		want string
 	}{
-		{"muc nick", "a_2026@conference.100.110.197.61/Alexander James Soriano", "", "Alexander James Soriano"},
-		{"muc nick beats fu", "a_2026@conference.100.110.197.61/Alexander James Soriano", "12", "Alexander James Soriano"},
+		{"muc nick", "a_2026@conference.127.0.0.1/Bob", "", "Bob"},
+		{"muc nick beats fu", "a_2026@conference.127.0.0.1/Bob", "12", "Bob"},
 		{"receipt relay", "12@a/om", "", "12@a/om"},
 		{"receipt relay with fu", "12@a/om", "12", "12"},
-		{"bare room with fu", "a_2026@conference.100.110.197.61", "87", "87"},
-		{"bare room", "a_2026@conference.100.110.197.61", "", "a_2026@conference.100.110.197.61"},
+		{"bare room with fu", "a_2026@conference.127.0.0.1", "87", "87"},
+		{"bare room", "a_2026@conference.127.0.0.1", "", "a_2026@conference.127.0.0.1"},
 	}
 	for _, c := range cases {
 		if got := roomActorLabel(c.from, c.fu); got != c.want {
@@ -30,14 +30,14 @@ func TestRoomActorLabel(t *testing.T) {
 // seen-by list would show "om" for every reader.
 func TestResolveRoomSenderRelayedJID(t *testing.T) {
 	meta := &MetadataCache{
-		Contacts:        []Contact{{ServerUserID: 12, DisplayName: "Alexander James Soriano"}},
-		UsersByServerID: map[int64]Contact{12: {ServerUserID: 12, DisplayName: "Alexander James Soriano"}},
-		UsersByName:     map[string]Contact{"alexander james soriano": {ServerUserID: 12, DisplayName: "Alexander James Soriano"}},
+		Contacts:        []Contact{{ServerUserID: 12, DisplayName: "Bob"}},
+		UsersByServerID: map[int64]Contact{12: {ServerUserID: 12, DisplayName: "Bob"}},
+		UsersByName:     map[string]Contact{"bob": {ServerUserID: 12, DisplayName: "Bob"}},
 	}
-	for _, raw := range []string{"12@a/om", "12", "Alexander James Soriano"} {
+	for _, raw := range []string{"12@a/om", "12", "Bob"} {
 		uid, name := resolveRoomSender(meta, roomActorLabel(raw, ""))
-		if uid != 12 || name != "Alexander James Soriano" {
-			t.Errorf("resolveRoomSender(%q) = (%d, %q), want (12, %q)", raw, uid, name, "Alexander James Soriano")
+		if uid != 12 || name != "Bob" {
+			t.Errorf("resolveRoomSender(%q) = (%d, %q), want (12, %q)", raw, uid, name, "Bob")
 		}
 	}
 }
@@ -46,7 +46,7 @@ func TestResolveRoomSenderRelayedJID(t *testing.T) {
 // shapes the server uses, and must fan out one event per batched message id.
 func TestHandleMessageRoomReceipt(t *testing.T) {
 	var got []XMPPReceiptEvent
-	c := &XMPPClient{myJID: "87@a/om", selfName: "Mark Angelo Landingin"}
+	c := &XMPPClient{myJID: "87@a/om", selfName: "Alice"}
 	c.cb.OnReceipt = func(ev XMPPReceiptEvent) { got = append(got, ev) }
 
 	c.handleMessage(rawMessage{
@@ -69,11 +69,11 @@ func TestHandleMessageRoomReceipt(t *testing.T) {
 	got = nil
 	c.handleMessage(rawMessage{
 		Type:     "groupchat",
-		From:     "a_2026@conference.100.110.197.61/Alexander James Soriano",
+		From:     "a_2026@conference.127.0.0.1/Bob",
 		Chatroom: "1",
 		XList:    []rawXEvent{{Displayed: &struct{}{}, ID: "xyz789"}},
 	})
-	if len(got) != 1 || got[0].ReaderName != "Alexander James Soriano" || !got[0].Displayed {
+	if len(got) != 1 || got[0].ReaderName != "Bob" || !got[0].Displayed {
 		t.Errorf("muc receipt = %+v, want reader by nick", got)
 	}
 }
@@ -82,19 +82,19 @@ func TestHandleMessageRoomReceipt(t *testing.T) {
 // person instead of falling back to "Someone".
 func TestHandleMessageRoomTyping(t *testing.T) {
 	var typing []XMPPTypingEvent
-	c := &XMPPClient{myJID: "87@a/om", selfName: "Mark Angelo Landingin"}
+	c := &XMPPClient{myJID: "87@a/om", selfName: "Alice"}
 	c.cb.OnTyping = func(ev XMPPTypingEvent) { typing = append(typing, ev) }
 
 	c.handleMessage(rawMessage{
 		Type:     "groupchat",
-		From:     "a_2026@conference.100.110.197.61/Alexander James Soriano",
+		From:     "a_2026@conference.127.0.0.1/Bob",
 		Chatroom: "1",
 		MT:       "5",
 	})
 	if len(typing) != 1 {
 		t.Fatalf("room typing produced %d events, want 1", len(typing))
 	}
-	if !typing[0].IsRoom || !typing[0].Typing || typing[0].SenderName != "Alexander James Soriano" {
+	if !typing[0].IsRoom || !typing[0].Typing || typing[0].SenderName != "Bob" {
 		t.Errorf("room typing = %+v, want named room typing", typing[0])
 	}
 
@@ -103,7 +103,7 @@ func TestHandleMessageRoomTyping(t *testing.T) {
 	typing = nil
 	c.handleMessage(rawMessage{
 		Type:     "groupchat",
-		From:     "a_2026@conference.100.110.197.61/Mark Angelo Landingin",
+		From:     "a_2026@conference.127.0.0.1/Alice",
 		Chatroom: "1",
 		MT:       "5",
 	})

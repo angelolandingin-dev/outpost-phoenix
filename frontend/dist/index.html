@@ -12,7 +12,7 @@
   <div class="login-screen hidden" id="loginScreen">
     <div class="login-topbar">
       <div class="login-topbar-brand">
-        <span class="login-ver" id="loginVersionBadge">v0.10.1</span>
+        <span class="login-ver" id="loginVersionBadge">v0.2.0</span>
       </div>
       <div class="win-controls">
         <button class="win-btn" id="loginMinBtn" title="Minimize">
@@ -37,19 +37,19 @@
             </svg>
           </div>
           <h1>Sign in to Outpost Phoenix</h1>
-          <p>Fast, customizable desktop client for Output Messenger</p>
+          <p>Fast, customizable desktop client for Outpost Server</p>
         </div>
 
         <div class="login-error hidden" id="loginError"></div>
 
         <label class="field">
           <span>Server Host</span>
-          <input type="text" id="loginHost" value="100.110.197.61" placeholder="100.110.197.61" required />
+          <input type="text" id="loginHost" value="127.0.0.1" placeholder="127.0.0.1" required />
         </label>
 
         <label class="field">
           <span>Username</span>
-          <input type="text" id="loginUser" placeholder="Your Output Messenger username" required />
+          <input type="text" id="loginUser" placeholder="Your Outpost username" required />
         </label>
 
         <label class="field">
@@ -155,7 +155,7 @@
       <div class="sidebar-footer">
         <span class="sync-status" id="statusSub">Connecting…</span>
         <button class="ver-chip" id="versionBtn" title="Check for GitHub Release updates">
-          <span id="versionBadge">v0.10.1</span>
+          <span id="versionBadge">v0.2.0</span>
         </button>
       </div>
     </aside>
@@ -951,7 +951,7 @@
               <div class="setting-row">
                 <div>
                   <div class="setting-title">Automatic GitHub updates</div>
-                  <div class="setting-desc">Check for new releases every 15 minutes</div>
+                  <div class="setting-desc">Check for new releases every 30 minutes</div>
                 </div>
                 <label class="switch"><input type="checkbox" id="autoUpdateToggle" /><span class="slider"></span></label>
               </div>
@@ -989,7 +989,7 @@
                   <div class="profile-avatar-lg" id="profileAvatarPreview">ME</div>
                   <div class="profile-photo-meta">
                     <div class="setting-title" id="profileNameLabel">Not signed in</div>
-                    <div class="setting-desc">Display name is managed by your Output Messenger admin</div>
+                    <div class="setting-desc">Display name is managed by your Outpost Server admin</div>
                     <div class="inline-actions" style="margin-top:8px;">
                       <button type="button" class="btn-ghost" id="pickProfilePhotoBtn">Change Photo…</button>
                       <button type="button" class="btn-ghost" id="removeProfilePhotoBtn">Remove</button>
@@ -1039,7 +1039,7 @@
               <div class="setting-row">
                 <div>
                   <div class="setting-title">Local history source</div>
-                  <div class="setting-desc">Output Messenger profile folder for shared chat logs &amp; files</div>
+                  <div class="setting-desc">Outpost Phoenix profile folder for local chat logs &amp; files</div>
                 </div>
                 <select id="profileSelect"></select>
               </div>

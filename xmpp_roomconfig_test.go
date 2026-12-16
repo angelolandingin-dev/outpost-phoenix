@@ -15,18 +15,18 @@ func mustParseIQ(t *testing.T, s string) rawIQ {
 }
 
 func TestParseRoomConfigIQ(t *testing.T) {
-	s := `<iq id='a1' from='room1@conference.100.110.197.61' to='87@100.110.197.61' type='set' leaveroom='0' adminonlychat='1' pkey='roomkey.jpg' pinmsg='42'>` +
+	s := `<iq id='a1' from='room1@conference.127.0.0.1' to='87@127.0.0.1' type='set' leaveroom='0' adminonlychat='1' pkey='roomkey.jpg' pinmsg='42'>` +
 		`<query xmlns='http://jabber.org/protocol/muc#owner'><x xmlns='jabber:x:data' type='submit'>` +
 		`<field var='muc#roomconfig_roomname'><value>Team Room</value></field>` +
-		`<field var='muc#roomconfig_roomowners'><value>87@100.110.197.61</value></field>` +
-		`<field var='muc#roomconfig_roomadmins'><value>88@100.110.197.61</value></field>` +
-		`<field var='muc#roomconfig_roommembers'><value>89@100.110.197.61</value><value>90@100.110.197.61</value></field>` +
+		`<field var='muc#roomconfig_roomowners'><value>87@127.0.0.1</value></field>` +
+		`<field var='muc#roomconfig_roomadmins'><value>88@127.0.0.1</value></field>` +
+		`<field var='muc#roomconfig_roommembers'><value>89@127.0.0.1</value><value>90@127.0.0.1</value></field>` +
 		`</x></query></iq>`
 	ev, ok := parseRoomConfigIQ(mustParseIQ(t, s))
 	if !ok {
 		t.Fatal("parse returned ok=false")
 	}
-	if ev.RoomBare != "room1@conference.100.110.197.61" {
+	if ev.RoomBare != "room1@conference.127.0.0.1" {
 		t.Fatalf("RoomBare = %q", ev.RoomBare)
 	}
 	if ev.LeaveRoom {
@@ -44,7 +44,7 @@ func TestParseRoomConfigIQ(t *testing.T) {
 	if ev.Name != "Team Room" {
 		t.Fatalf("Name = %q", ev.Name)
 	}
-	if len(ev.Owners) != 1 || ev.Owners[0] != "87@100.110.197.61" {
+	if len(ev.Owners) != 1 || ev.Owners[0] != "87@127.0.0.1" {
 		t.Fatalf("Owners = %v", ev.Owners)
 	}
 	if len(ev.Admins) != 1 || len(ev.Members) != 2 {

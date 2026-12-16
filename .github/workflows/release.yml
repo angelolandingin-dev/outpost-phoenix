@@ -23,6 +23,11 @@ jobs:
         with:
           go-version: "stable"
 
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
       - name: Determine release version
         id: version
         shell: bash
@@ -42,8 +47,17 @@ jobs:
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
 
-      - name: Resolve Go dependencies
-        run: go mod tidy
+      - name: JS syntax & geometry checks
+        run: |
+          node --check frontend/dist/app.js
+          node --check frontend/dist/editor.js
+          node --check frontend/dist/photo.js
+          node --check frontend/dist/highlight.js
+          node --check frontend/dist/emojis.js
+          node tests/editor_geom_check.js
+
+      - name: Test
+        run: go test ./...
 
       - name: Vet Windows build
         env:

@@ -99,7 +99,7 @@
   };
 
   const state = {
-    auth: { authenticated: false, host: "", port: 14121, username: "", myJid: "", displayName: "", remember: true, error: "" },
+    auth: { authenticated: false, host: "", port: 15121, username: "", myJid: "", displayName: "", remember: true, error: "" },
     messages: [],
     contacts: [],
     chatrooms: [],
@@ -152,7 +152,7 @@
       includePrereleases: false,
     },
     draftConfig: null,
-    status: { version: "0.5.0", repoUrl: "", selfName: "", myStatus: "Online", serverAddr: "" },
+    status: { version: "0.2.0", repoUrl: "", selfName: "", myStatus: "Online", serverAddr: "" },
     profiles: [],
     update: null,
     tab: "all",
@@ -2829,7 +2829,7 @@
       return "Connection timed out. Check the server IP/port and make sure you're on the right network or VPN.";
     }
     if (low.includes("refused")) {
-      return "Connection refused by server. Verify the server host and port (default 14121).";
+      return "Connection refused by server. Verify the server host and port (default 15121).";
     }
     if (low.includes("no such host") || low.includes("lookup")) {
       return "Server host could not be found. Check the IP address or hostname.";
@@ -2863,12 +2863,16 @@
     $("loginScreen").classList.toggle("hidden", loggedIn);
     $("appShell").classList.toggle("hidden", !loggedIn);
 
-    const ver = "v" + ((state.status && state.status.version) || "0.6.2").replace(/^v/, "");
+    const ver = "v" + ((state.status && state.status.version) || "0.2.0").replace(/^v/, "");
     $("loginVersionBadge").textContent = ver;
 
     if (!loggedIn) {
-      if (a.host) $("loginHost").value = a.host;
-      else if (!$("loginHost").value) $("loginHost").value = "100.110.197.61";
+      if (a.host) {
+        const port = Number(a.port) || 15121;
+        $("loginHost").value = port !== 15121 && !a.host.includes(":") ? `${a.host}:${port}` : a.host;
+      } else if (!$("loginHost").value) {
+        $("loginHost").value = "127.0.0.1";
+      }
       if (a.username && !$("loginUser").value) $("loginUser").value = a.username;
       $("loginRemember").checked = a.remember !== false;
       const submitBtn = $("loginSubmitBtn");
@@ -2900,7 +2904,7 @@
       }
     } else {
       $("settingsAccountTitle").textContent = a.displayName || a.username || "Signed in";
-      $("settingsAccountSub").textContent = `${a.myJid || a.username} · ${a.host}:${a.port || 14121}`;
+      $("settingsAccountSub").textContent = `${a.myJid || a.username} · ${a.host}:${a.port || 15121}`;
       if (wasHidden) {
         state.pinBottom = true;
         scrollToBottom(false);
@@ -2923,7 +2927,7 @@
         ? "Disconnected"
         : "Connecting…";
 
-    $("versionBadge").textContent = "v" + (s.version || "0.7.14").replace(/^v/, "");
+    $("versionBadge").textContent = "v" + (s.version || "0.2.0").replace(/^v/, "");
 
     const meName = s.selfName || state.auth.displayName || state.auth.username || "Me";
     const selfContact = (state.contacts || []).find((c) => {
@@ -5925,7 +5929,7 @@
     const cur = getActiveConversationObj();
     const chatKey = msg.chatKey || (cur ? cur.chatKey : "");
     if (!chatKey) {
-      showToast("Cannot resolve Output Messenger chat key for this message.", "error", 3500);
+      showToast("Cannot resolve chat key for this message.", "error", 3500);
       return;
     }
 
@@ -6440,7 +6444,7 @@
     $("installUpdateBtn").disabled = false;
     $("installUpdateBtn").textContent = "Download & Restart";
     $("updateTitle").textContent = "Checking for Updates…";
-    $("updateMeta").textContent = `Installed v${(state.status.version || "0.3.3").replace(/^v/, "")}`;
+    $("updateMeta").textContent = `Installed v${(state.status.version || "0.2.0").replace(/^v/, "")}`;
     $("updateNotes").textContent = "Contacting GitHub Releases…";
 
     let info = state.update;
@@ -6487,11 +6491,11 @@
 
     $("loginForm").onsubmit = async (e) => {
       e.preventDefault();
-      let host = $("loginHost").value.trim() || "100.110.197.61";
-      let port = 14121;
+      let host = $("loginHost").value.trim() || "127.0.0.1";
+      let port = 15121;
       const hostColon = host.lastIndexOf(":");
       if (hostColon > 0 && /^\d+$/.test(host.slice(hostColon + 1))) {
-        port = Number(host.slice(hostColon + 1)) || 14121;
+        port = Number(host.slice(hostColon + 1)) || 15121;
         host = host.slice(0, hostColon).trim();
       }
       const user = $("loginUser").value.trim();

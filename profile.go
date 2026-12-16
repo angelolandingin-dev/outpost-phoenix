@@ -383,7 +383,11 @@ func (a *App) SaveMyProfile(req ProfileUpdateRequest) (SendResult, error) {
 		}
 		newPhotoKey = fmt.Sprintf("U%s%s", uidPart, time.Now().Format("0102150405"))
 		photoFileName := newPhotoKey + ".jpg"
-		tmpPhoto := filepath.Join(os.TempDir(), photoFileName)
+		tmpDir := filepath.Join(os.TempDir(), "outpost-phoenix")
+		if err := os.MkdirAll(tmpDir, 0o755); err != nil {
+			return SendResult{OK: false, Detail: err.Error()}, err
+		}
+		tmpPhoto := filepath.Join(tmpDir, photoFileName)
 		if err := os.WriteFile(tmpPhoto, photoJPEG, 0o600); err != nil {
 			return SendResult{OK: false, Detail: err.Error()}, err
 		}

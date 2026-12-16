@@ -37,8 +37,8 @@ func TestInsertOMDBChatRoomPersistsEmptyGroup(t *testing.T) {
 	db.Close()
 
 	room := Chatroom{
-		Key:      "a_20261212090000@conference.100.110.197.61",
-		NewKey:   "a_20261212090000@conference.100.110.197.61",
+		Key:      "a_20261212090000@conference.127.0.0.1",
+		NewKey:   "a_20261212090000@conference.127.0.0.1",
 		Name:     "Empty Group",
 		IsActive: true,
 		Members: []ChatroomMember{

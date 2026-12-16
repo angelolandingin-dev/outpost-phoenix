@@ -17,12 +17,18 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: JS syntax check
-        run: node --check frontend/dist/app.js
+      - name: JS syntax & geometry checks
+        run: |
+          node --check frontend/dist/app.js
+          node --check frontend/dist/editor.js
+          node --check frontend/dist/photo.js
+          node --check frontend/dist/highlight.js
+          node --check frontend/dist/emojis.js
+          node tests/editor_geom_check.js
       - name: Vet
         run: go vet -tags desktop,production ./...
       - name: Test
-        run: go test ./...
+        run: go test -race ./...
       - name: Build
         env:
           CGO_ENABLED: "0"

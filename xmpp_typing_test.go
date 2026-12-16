@@ -9,12 +9,12 @@ import (
 // chatroom='1' and no from/fu/fromname: the server relays the typist in the
 // From resource (ChatMaster.cs:20127).
 func TestRoomTypingStanzaCarriesSender(t *testing.T) {
-	c := &XMPPClient{myJID: "87@a/om", selfName: "Mark Angelo Landingin"}
+	c := &XMPPClient{myJID: "87@a/om", selfName: "Alice"}
 
 	s := c.roomTypingStanza("room@conference.host", 0)
 
 	for _, want := range []string{
-		"to='room@conference.host/Mark Angelo Landingin'",
+		"to='room@conference.host/Alice'",
 		"type='groupchat'",
 		"chatroom='1'",
 	} {
@@ -32,11 +32,11 @@ func TestRoomTypingStanzaCarriesSender(t *testing.T) {
 // A slash in the display name would corrupt the JID resource split, so the
 // occupant nick sanitises it to spaces (server accepts either).
 func TestRoomTypingStanzaSanitisesNick(t *testing.T) {
-	c := &XMPPClient{myJID: "87@a/om", selfName: "Mark / Angelo"}
+	c := &XMPPClient{myJID: "87@a/om", selfName: "Alice / Bob"}
 
 	s := c.roomTypingStanza("room@conference.host", 0)
 
-	if !strings.Contains(s, "to='room@conference.host/Mark   Angelo'") {
+	if !strings.Contains(s, "to='room@conference.host/Alice   Bob'") {
 		t.Fatalf("nick not sanitised:\n%s", s)
 	}
 }

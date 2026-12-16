@@ -323,34 +323,9 @@ func (a *App) queueProfilePhotoDownload(uids ...int64) {
 	a.photoDlMu.Unlock()
 }
 
-func detectLastServerHost() string {
-	appData := os.Getenv("APPDATA")
-	if appData == "" {
-		if d, err := os.UserConfigDir(); err == nil {
-			appData = d
-		}
-	}
-	logPath := filepath.Join(appData, "outpost-phoenix", "OutputMessenger.log")
-	data, err := os.ReadFile(logPath)
-	if err != nil {
-		return ""
-	}
-	re := regexp.MustCompile(`(\d{1,3}(?:\.\d{1,3}){3}):14121`)
-	matches := re.FindAllStringSubmatch(string(data), -1)
-	if len(matches) > 0 {
-		return matches[len(matches)-1][1]
-	}
-	return ""
-}
-
 func NewApp() *App {
 	cleanupLegacyLocalDB()
 	cfg := loadConfig()
-	if cfg.ServerHost == "" {
-		if detected := detectLastServerHost(); detected != "" {
-			cfg.ServerHost = detected
-		}
-	}
 	return &App{
 		config:       cfg,
 		meta:         newMetadataCache(),
@@ -379,8 +354,11 @@ func (a *App) startup(ctx context.Context) {
 		runtime.WindowSetAlwaysOnTop(ctx, true)
 	}
 
-	// Load local history cache (read-only) so UI has metadata ready
-	a.loadLocalHistory()
+	// Load local history only when a saved username or explicit profile dir is known
+	// so unauthenticated startup never creates a stray Profiles\Default directory.
+	if strings.TrimSpace(a.config.ProfileDir) != "" || strings.TrimSpace(a.config.Username) != "" {
+		a.loadLocalHistory()
+	}
 
 	// Start Windows system tray icon & apply dynamic theme/accent window & tray icon
 	a.tray = StartTray(a.ShowWindow, a.setStatusFromTray, a.QuitApp, a.TriggerReconnect)
@@ -405,173 +383,6 @@ func (a *App) startup(ctx context.Context) {
 	}
 
 	go a.updateLoop()
-	go a.omLogWatchLoop()
-}
-
-// omLogWatchLoop polls OMLog.db3 metadata every few seconds so files or edits written
-// directly by a parallel Output Messenger instance on the same machine appear live in Outpost.
-func (a *App) omLogWatchLoop() {
-	ticker := time.NewTicker(3 * time.Second)
-	defer ticker.Stop()
-	lastSig := ""
-	for {
-		select {
-		case <-a.stopCh:
-			return
-		case <-ticker.C:
-			a.mu.RLock()
-			quitting := a.quitting
-			authed := a.auth.Authenticated
-			profDir := a.profileDir
-			meta := a.meta
-			a.mu.RUnlock()
-			if quitting || !authed || profDir == "" {
-				continue
-			}
-			dbPath := filepath.Join(profDir, "Log", "OMLog.db3")
-			var dbSize, dbMod, walSize, walMod int64
-			if fi, err := os.Stat(dbPath); err == nil {
-				dbSize, dbMod = fi.Size(), fi.ModTime().UnixNano()
-			} else {
-				continue
-			}
-			if fi, err := os.Stat(dbPath + "-wal"); err == nil {
-				walSize, walMod = fi.Size(), fi.ModTime().UnixNano()
-			}
-			sig := fmt.Sprintf("%d:%d:%d:%d", dbSize, dbMod, walSize, walMod)
-			if sig == lastSig {
-				continue
-			}
-			if lastSig == "" {
-				lastSig = sig
-				continue
-			}
-			lastSig = sig
-
-			_, _, diskMsgs, err := fetchMonthsMessages(profDir, meta, 1)
-			if err != nil || len(diskMsgs) == 0 {
-				continue
-			}
-
-			var newMsgs []Message
-			var changedAny bool
-
-			a.mu.Lock()
-			byMsgID := make(map[string]int, len(a.messages))
-			byKey := make(map[string]int, len(a.messages))
-			byFileKey := make(map[string]int, len(a.messages))
-			for i := range a.messages {
-				if id := strings.ToLower(strings.TrimSpace(a.messages[i].MessageID)); id != "" {
-					byMsgID[id] = i
-				}
-				byKey[fmt.Sprintf("%s:%d", a.messages[i].Table, a.messages[i].LogID)] = i
-				if fk := fileDedupKey(a.messages[i]); fk != "" {
-					byFileKey[fk] = i
-				}
-			}
-			for _, dm := range diskMsgs {
-				idx := -1
-				if id := strings.ToLower(strings.TrimSpace(dm.MessageID)); id != "" {
-					if v, ok := byMsgID[id]; ok {
-						idx = v
-					}
-				}
-				if idx == -1 {
-					if v, ok := byKey[fmt.Sprintf("%s:%d", dm.Table, dm.LogID)]; ok {
-						idx = v
-					}
-				}
-				if idx == -1 {
-					if fk := fileDedupKey(dm); fk != "" {
-						if v, ok := byFileKey[fk]; ok && shouldMergeFileDuplicate(a.messages[v], dm) {
-							idx = v
-						}
-					}
-				}
-				if idx == -1 {
-					a.messages = append(a.messages, dm)
-					newIdx := len(a.messages) - 1
-					if id := strings.ToLower(strings.TrimSpace(dm.MessageID)); id != "" {
-						byMsgID[id] = newIdx
-					}
-					byKey[fmt.Sprintf("%s:%d", dm.Table, dm.LogID)] = newIdx
-					if fk := fileDedupKey(dm); fk != "" {
-						byFileKey[fk] = newIdx
-					}
-					newMsgs = append(newMsgs, dm)
-				} else {
-					cur := &a.messages[idx]
-					fileUpgraded := false
-					curPending := strings.EqualFold(cur.FileMode, "pending") || strings.EqualFold(cur.FileMode, "file receiving")
-					if dm.IsFile && !cur.IsFile {
-						cur.IsFile = true
-						fileUpgraded = true
-					}
-					if dm.FileName != "" && cur.FileName == "" {
-						cur.FileName = dm.FileName
-						fileUpgraded = true
-					}
-					if dm.FilePath != "" && (cur.FilePath == "" || curPending) {
-						cur.FilePath = dm.FilePath
-						fileUpgraded = true
-					}
-					if dm.FileSize != "" && (cur.FileSize == "" || curPending) {
-						cur.FileSize = dm.FileSize
-						fileUpgraded = true
-					}
-					if dm.FileMode != "" && !strings.EqualFold(dm.FileMode, "pending") && (cur.FileMode == "" || curPending) {
-						cur.FileMode = dm.FileMode
-						fileUpgraded = true
-					}
-					if fileUpgraded {
-						changedAny = true
-						newMsgs = append(newMsgs, *cur)
-					}
-					if cur.FileDescription == "" && dm.FileDescription != "" {
-						cur.FileDescription = dm.FileDescription
-						changedAny = true
-					}
-					if cur.SeenDate == "" && dm.SeenDate != "" {
-						cur.SeenDate = dm.SeenDate
-						changedAny = true
-					}
-					if !cur.IsDelivered && dm.IsDelivered {
-						cur.IsDelivered = true
-						changedAny = true
-					}
-					if cur.AcknowledgedUsers != dm.AcknowledgedUsers && dm.AcknowledgedUsers != "" {
-						cur.AcknowledgedUsers = dm.AcknowledgedUsers
-						cur.IsAcknowledged = dm.IsAcknowledged || cur.IsAcknowledged
-						changedAny = true
-					}
-					if !cur.IsEdit && dm.IsEdit {
-						cur.IsEdit = true
-						cur.Message = dm.Message
-						if dm.Message == "" && !dm.IsFile {
-							cur.IsFile = false
-							cur.FileName = ""
-							cur.FilePath = ""
-						}
-						changedAny = true
-					}
-				}
-			}
-			if len(newMsgs) > 0 {
-				a.status.MessageCount = len(a.messages)
-				a.status.LastSync = time.Now().Format("15:04:05")
-			}
-			a.mu.Unlock()
-
-			if a.ctx != nil {
-				for _, m := range newMsgs {
-					runtime.EventsEmit(a.ctx, "om:message", m)
-				}
-				if changedAny && len(newMsgs) == 0 {
-					runtime.EventsEmit(a.ctx, "om:sync", true)
-				}
-			}
-		}
-	}
 }
 
 func isPermanentAuthError(err error) bool {
@@ -620,7 +431,7 @@ func (a *App) autoLoginLoop(host string, port int, username, password string) {
 		// Keep AutoLoggingIn = true during transient network retries so UI doesn't flash a dead login prompt
 		a.mu.Lock()
 		a.auth.AutoLoggingIn = true
-		a.auth.Error = fmt.Sprintf("Connecting to %sÃ¢â‚¬Â¦ (retry %d/%d)", host, i+2, len(delays))
+		a.auth.Error = fmt.Sprintf("Connecting to %s… (retry %d/%d)", host, i+2, len(delays))
 		authCopy := a.auth
 		a.mu.Unlock()
 		if a.ctx != nil {
@@ -740,7 +551,10 @@ func (a *App) loadLocalHistory() {
 	monthCount := a.monthsToLoad
 	a.mu.RUnlock()
 
-	profileDir := ensureOMProfileDir(preferred, username)
+	var profileDir string
+	if strings.TrimSpace(preferred) != "" || strings.TrimSpace(username) != "" {
+		profileDir = ensureOMProfileDir(preferred, username)
+	}
 	var meta *MetadataCache
 	var allMonths, loadedMonths []string
 	var msgs []Message
@@ -778,7 +592,7 @@ func (a *App) Login(host string, port int, username, password string, remember b
 	host = strings.TrimSpace(host)
 	username = strings.TrimSpace(username)
 	if port <= 0 {
-		port = 14121
+		port = 15121
 	}
 
 	// Close any existing XMPP session first
@@ -879,7 +693,9 @@ func (a *App) Login(host string, port int, username, password string, remember b
 		a.config.SavedPassword = ""
 	}
 	displayName := initDisplayName
-	if a.meta != nil && a.meta.SelfName != "" {
+	if dn := strings.TrimSpace(client.SelfDisplayName()); dn != "" {
+		displayName = dn
+	} else if a.meta != nil && a.meta.SelfName != "" {
 		displayName = a.meta.SelfName
 	}
 
@@ -943,7 +759,7 @@ func (a *App) Login(host string, port int, username, password string, remember b
 			}
 			a.meta = diskMeta
 		} else {
-			// Live XMPP roster already arrived during DialAndLoginXMPP Ã¢â‚¬â€ merge disk metadata
+			// Live XMPP roster already arrived during DialAndLoginXMPP — merge disk metadata
 			// without ever wiping live contacts/UsersByName/UsersByServerID.
 			if len(a.meta.Presets) == 0 && len(diskMeta.Presets) > 0 {
 				a.meta.Presets = diskMeta.Presets
@@ -1221,6 +1037,20 @@ func (a *App) handleXMPPRoster(items []Contact) {
 	}
 	if !foundSelf && myBare != "" {
 		myUID, _ := strconv.ParseInt(jidLocalPart(myBare), 10, 64)
+		if selfName == "" || strings.EqualFold(selfName, a.auth.Username) {
+			if a.xmpp != nil {
+				if dn := strings.TrimSpace(a.xmpp.SelfDisplayName()); dn != "" {
+					selfName = dn
+					if !strings.EqualFold(a.status.SelfName, dn) {
+						a.status.SelfName = dn
+						statusChanged = true
+					}
+					if !strings.EqualFold(a.auth.DisplayName, dn) {
+						a.auth.DisplayName = dn
+					}
+				}
+			}
+		}
 		if selfName == "" {
 			selfName = a.auth.Username
 		}
@@ -2793,7 +2623,7 @@ func (a *App) CreateGroupChat(req CreateGroupRequest) (CreateGroupResult, error)
 	}
 
 	// Match Output Messenger's Modcommon.CreateRoomKey: "{serverDomain}_{yyyyMMddHHmmss}@conference.{serverHost}"
-	// Verified from OM_ChatRoom: e.g. "a_20260916082107@conference.100.110.197.61"
+	// Example: "a_20260916082107@conference.127.0.0.1"
 	a.mu.RLock()
 	confHost := strings.TrimSpace(a.auth.Host)
 	a.mu.RUnlock()
@@ -3800,7 +3630,7 @@ func (a *App) ensureConnectedClient(maxWait time.Duration) (*XMPPClient, error) 
 			return nil, fmt.Errorf("not signed in")
 		}
 	}
-	return nil, fmt.Errorf("reconnecting to server Ã¢â‚¬â€ please try again in a moment")
+	return nil, fmt.Errorf("reconnecting to server — please try again in a moment")
 }
 
 // withXMPPRetry executes an XMPP write/send action with tenacity: waits through an active
@@ -4245,7 +4075,7 @@ func (a *App) SendMessage(req SendRequest) (SendResult, error) {
 			return SendResult{OK: false, Detail: err.Error()}, err
 		}
 	} else if !authed {
-		return SendResult{OK: false, Detail: "Not signed in to Output Messenger server"}, fmt.Errorf("not signed in")
+		return SendResult{OK: false, Detail: "Not signed in to server"}, fmt.Errorf("not signed in")
 	}
 
 	if mode == "status" {
@@ -4463,7 +4293,7 @@ func (a *App) SendMessage(req SendRequest) (SendResult, error) {
 			})
 			a.recordOutgoingWithState(toJID, req.TargetName, wireBody, msgID, req.ReplyToID, isRoom, selfName, req.NeedAck, false)
 			a.TriggerReconnect()
-			return SendResult{OK: true, Detail: "Queued Ã¢â‚¬â€ will send automatically on reconnect", Method: "queued"}, nil
+			return SendResult{OK: true, Detail: "Queued — will send automatically on reconnect", Method: "queued"}, nil
 		}
 		return SendResult{OK: false, Detail: err.Error()}, err
 	}
@@ -4731,59 +4561,9 @@ func (a *App) recordOutgoing(toJID, targetName, body, msgID, replyToID string, i
 	a.recordOutgoingWithState(toJID, targetName, body, msgID, replyToID, isRoom, selfName, needAck, true)
 }
 
-// deferOutgoingInsert delays the DB insert of an outgoing message briefly.
-// Official's groupchat receive path dedupes against the shared month DB: if
-// our row lands first, the official client on this same device filters the
-// relayed copy out of its display list and never shows it live. Waiting a
-// few seconds lets the official client's own insert win; we probe for the
-// row and only insert when none appeared (normal Outpost-only case). The
-// in-memory row is re-read at insert time so edits/deletes made inside the
-// window are captured.
-// deferOutgoingReaction delays the local reaction DB write so a same-device
-// official session processing the relayed reaction does not toggle it back:
-// if the stored value changed since capture, the other session already wrote it.
-func (a *App) deferOutgoingReaction(profDir, username, table, msgID, preReacted string) {
-	time.Sleep(4 * time.Second)
-	a.mu.RLock()
-	latest := ""
-	for i := len(a.messages) - 1; i >= 0; i-- {
-		if a.messages[i].MessageID == msgID {
-			latest = a.messages[i].ReactedUsers
-			break
-		}
-	}
-	a.mu.RUnlock()
-	if cur := omLogReactedUsers(profDir, username, table, msgID); cur != preReacted {
-		logFileRxLine("DEFERREACT-SKIP id=%s table=%s", msgID, table)
-		return
-	}
-	logFileRxLine("DEFERREACT id=%s table=%s", msgID, table)
-	updateOMLogReaction(profDir, username, table, msgID, latest)
-}
-
-func (a *App) deferOutgoingInsert(profDir, username string, msg Message) {
-	time.Sleep(4 * time.Second)
-	latest := msg
-	a.mu.RLock()
-	for i := len(a.messages) - 1; i >= 0; i-- {
-		if strings.EqualFold(a.messages[i].MessageID, msg.MessageID) {
-			latest = a.messages[i]
-			break
-		}
-	}
-	a.mu.RUnlock()
-	if omLogMessageExists(profDir, username, latest.Table, latest.MessageID) {
-		if latest.FilePath != "" {
-			updateOMLogFilePath(profDir, username, latest.Table, latest.MessageID, latest.FilePath)
-			logFileRxLine("DEFERINS-PATCH id=%s table=%s room=%v path=%s", latest.MessageID, latest.Table, latest.IsChatroom, latest.FilePath)
-		} else {
-			logFileRxLine("DEFERINS-SKIP id=%s table=%s room=%v", latest.MessageID, latest.Table, latest.IsChatroom)
-		}
-		return
-	}
-	logFileRxLine("DEFERINS id=%s table=%s room=%v", latest.MessageID, latest.Table, latest.IsChatroom)
-	dbMsg := latest
-	dbMsg.Message = escapeOMEnvelopeText(latest.Message)
+func (a *App) persistOutgoingMessage(profDir, username string, msg Message) {
+	dbMsg := msg
+	dbMsg.Message = escapeOMEnvelopeText(msg.Message)
 	upsertOMLogMessage(profDir, username, dbMsg)
 }
 
@@ -4845,7 +4625,7 @@ func (a *App) recordOutgoingWithState(toJID, targetName, body, msgID, replyToID 
 	username := a.auth.Username
 	a.mu.Unlock()
 
-	go a.deferOutgoingInsert(profDir, username, emitMsg)
+	a.persistOutgoingMessage(profDir, username, emitMsg)
 
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "om:message", emitMsg)
@@ -4974,7 +4754,7 @@ func (a *App) recordOutgoingFile(toJID, targetName, filePath string, size int64,
 	username := a.auth.Username
 	a.mu.Unlock()
 
-	go a.deferOutgoingInsert(profDir, username, emitMsg)
+	a.persistOutgoingMessage(profDir, username, emitMsg)
 
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "om:message", emitMsg)
@@ -5108,6 +4888,8 @@ func (a *App) ReactToMessage(req ReactRequest) (SendResult, error) {
 		reactor = a.auth.Username
 	}
 	nowTS := time.Now().Format("2006-01-02 15:04:05")
+	var persistProfDir, persistUser, persistTbl, persistReacted string
+	var persistFound bool
 	for i := len(a.messages) - 1; i >= 0; i-- {
 		if a.messages[i].MessageID == req.MessageID {
 			entries := strings.Split(a.messages[i].ReactedUsers, ";")
@@ -5126,16 +4908,19 @@ func (a *App) ReactToMessage(req ReactRequest) (SendResult, error) {
 			if req.Emoji != "" {
 				kept = append(kept, fmt.Sprintf("%s||%s||%s", reactor, req.Emoji, nowTS))
 			}
-			profDir := a.profileDir
-			username := a.auth.Username
-			tbl := a.messages[i].Table
-			preReacted := omLogReactedUsers(profDir, username, tbl, req.MessageID)
 			a.messages[i].ReactedUsers = strings.Join(kept, ";")
-			go a.deferOutgoingReaction(profDir, username, tbl, req.MessageID, preReacted)
+			persistProfDir = a.profileDir
+			persistUser = a.auth.Username
+			persistTbl = a.messages[i].Table
+			persistReacted = a.messages[i].ReactedUsers
+			persistFound = true
 			break
 		}
 	}
 	a.mu.Unlock()
+	if persistFound {
+		updateOMLogReaction(persistProfDir, persistUser, persistTbl, req.MessageID, persistReacted)
+	}
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "om:reaction", map[string]any{
 			"messageId": req.MessageID,

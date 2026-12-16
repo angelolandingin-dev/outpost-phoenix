@@ -69,7 +69,7 @@ type AppConfig struct {
 func defaultConfig() AppConfig {
 	return AppConfig{
 		ServerHost:       "127.0.0.1",
-		ServerPort:       14121,
+		ServerPort:       15121,
 		Username:         "",
 		SavedPassword:    "",
 		RememberLogin:    true,
@@ -148,7 +148,7 @@ func normalizeTheme(t string) string {
 func normalizeConfig(cfg *AppConfig) {
 	cfg.Theme = normalizeTheme(cfg.Theme)
 	if cfg.ServerPort <= 0 {
-		cfg.ServerPort = 14121
+		cfg.ServerPort = 15121
 	}
 	if cfg.Accent == "" {
 		cfg.Accent = "#638cff"

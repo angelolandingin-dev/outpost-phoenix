@@ -216,12 +216,7 @@ func detectImageMIME(data []byte) string {
 }
 
 func omProfileBaseDirs() []string {
-	progData := os.Getenv("PROGRAMDATA")
-	if progData == "" {
-		progData = `C:\ProgramData`
-	}
 	return []string{
-		filepath.Join(progData, "OutpostPhoenix", "Profile"),
 		filepath.Join(filepath.Dir(configFilePath()), "Profile"),
 	}
 }
@@ -482,8 +477,15 @@ func upsertOMDBUser(profileDir string, c Contact) {
 	if c.IsActive {
 		active = "1"
 	}
-	_, _ = db.Exec(`UPDATE om_user_master SET display_name = ?, group_name = ?, new_group_name = ?, user_key = ?, personal_message = ?, pin_message = ?, is_hidden = ?, is_active = ?, rank = ?, email = COALESCE(NULLIF(?, ''), email), phone = COALESCE(NULLIF(?, ''), phone) WHERE server_user_id = ?`,
+	res, err := db.Exec(`UPDATE om_user_master SET display_name = ?, group_name = ?, new_group_name = ?, user_key = ?, personal_message = ?, pin_message = ?, is_hidden = ?, is_active = ?, rank = ?, email = COALESCE(NULLIF(?, ''), email), phone = COALESCE(NULLIF(?, ''), phone) WHERE server_user_id = ?`,
 		c.DisplayName, c.GroupName, c.GroupName, c.UserKey, c.PersonalMessage, c.PinMessage, hidden, active, c.Rank, c.Email, c.Phone, c.ServerUserID)
+	if err != nil {
+		return
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		_, _ = db.Exec(`INSERT INTO om_user_master (server_user_id, user_key, display_name, group_name, new_group_name, email, phone, personal_message, api_personal_message, status, is_active, is_hidden, pin_message, draft_message, rank) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?)`,
+			c.ServerUserID, c.UserKey, c.DisplayName, c.GroupName, c.GroupName, c.Email, c.Phone, c.PersonalMessage, c.Status, active, hidden, c.PinMessage, c.DraftMessage, c.Rank)
+	}
 }
 
 func updateOMDBUserPersonalMessage(profileDir string, serverUserID int64, pmsg string) {
