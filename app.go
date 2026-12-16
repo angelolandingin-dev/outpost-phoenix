@@ -150,10 +150,7 @@ func (a *App) joinKnownRooms(client *XMPPClient) {
 	if domain == "" {
 		domain = "a"
 	}
-	confHost := strings.TrimSpace(a.auth.Host)
-	if confHost == "" {
-		confHost = domain
-	}
+	confHost := domain
 	addRoom := func(raw string) {
 		rk := bareJID(strings.TrimPrefix(strings.TrimSpace(raw), "room:"))
 		if rk == "" {
@@ -648,11 +645,11 @@ func (a *App) Login(host string, port int, username, password string, remember b
 		OnTyping:           a.handleXMPPTyping,
 		OnReceipt:          a.handleXMPPReceipt,
 		OnProfileZip:       a.handleProfileZip,
-	OnRoomProfileZip:   a.handleRoomProfileZip,
-	OnRoomPhotoKey:     a.handleRoomPhotoKey,
-	OnRoomListSync:     a.handleRoomListSync,
-	OnRoomConfig:       a.handleRoomConfig,
-	OnReadSync:         a.handleXMPPReadSync,
+		OnRoomProfileZip:   a.handleRoomProfileZip,
+		OnRoomPhotoKey:     a.handleRoomPhotoKey,
+		OnRoomListSync:     a.handleRoomListSync,
+		OnRoomConfig:       a.handleRoomConfig,
+		OnReadSync:         a.handleXMPPReadSync,
 		OnDisconnected:     a.handleXMPPDisconnect,
 	})
 	if err != nil {
@@ -1230,6 +1227,9 @@ func (a *App) handleXMPPMessage(msg Message) {
 			}
 		}
 		resolveMessageIdentity(&msg, a.meta, a.status.SelfName)
+		if a.meta != nil && a.meta.StarredMsgIDs[strings.TrimSpace(msg.MessageID)] {
+			msg.IsStarred = true
+		}
 	}
 	// Deduplicate by MessageID or matching file attachment; merge richer metadata instead of duplicating
 	if existingIdx := findMatchingMessageLocked(a.messages, msg); existingIdx >= 0 {
@@ -1441,7 +1441,7 @@ func (a *App) handleXMPPAckRequest(ev XMPPAckEvent) {
 
 	if changed && a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "om:ack", map[string]any{
-			"messageId":     ev.MessageID,
+			"messageId":       ev.MessageID,
 			"acknowledgement": true,
 		})
 	}
@@ -1481,7 +1481,7 @@ func (a *App) AcknowledgeMessage(req AckRequest) (SendResult, error) {
 		a.mu.Unlock()
 		if a.ctx != nil {
 			runtime.EventsEmit(a.ctx, "om:ack", map[string]any{
-				"messageId":     req.MessageID,
+				"messageId":       req.MessageID,
 				"acknowledgement": true,
 			})
 		}
@@ -2161,12 +2161,17 @@ func (a *App) handleXMPPRoomPresence(ev XMPPRoomPresenceEvent) {
 				found := false
 				for j := range r.Members {
 					if (uid > 0 && r.Members[j].ServerUserID == uid) || strings.EqualFold(r.Members[j].DisplayName, nick) {
-						r.Members[j].IsActive = true
+						if !r.Members[j].IsActive {
+							r.Members[j].IsActive = true
+							changed = true
+						}
 						if r.Members[j].DisplayName == "" {
 							r.Members[j].DisplayName = nick
+							changed = true
 						}
 						if r.Members[j].ServerUserID == 0 && uid > 0 {
 							r.Members[j].ServerUserID = uid
+							changed = true
 						}
 						found = true
 						break
@@ -2622,15 +2627,9 @@ func (a *App) CreateGroupChat(req CreateGroupRequest) (CreateGroupResult, error)
 		return CreateGroupResult{OK: false, Detail: "Select at least one other person"}, fmt.Errorf("no other members selected")
 	}
 
-	// Match Output Messenger's Modcommon.CreateRoomKey: "{serverDomain}_{yyyyMMddHHmmss}@conference.{serverHost}"
-	// Example: "a_20260916082107@conference.127.0.0.1"
-	a.mu.RLock()
-	confHost := strings.TrimSpace(a.auth.Host)
-	a.mu.RUnlock()
-	if confHost == "" {
-		confHost = domain
-	}
-	roomKey := fmt.Sprintf("%s_%s@conference.%s", domain, time.Now().Format("20060102150405"), confHost)
+	// outpost-server rooms use the server JID domain: conference.<cfg.Domain>
+	// (e.g. a_...@conference.a), not the TCP host/IP typed on the login screen.
+	roomKey := fmt.Sprintf("%s_%s@conference.%s", domain, time.Now().Format("20060102150405"), domain)
 	roomName := strings.TrimSpace(req.Name)
 	if roomName == "" {
 		if len(nameParts) <= 3 {
@@ -3661,10 +3660,7 @@ func (a *App) resolveTargetJID(targetName, targetKey string, isRoom bool) string
 	if domain == "" {
 		domain = "a"
 	}
-	confHost := strings.TrimSpace(a.auth.Host)
-	if confHost == "" {
-		confHost = domain
-	}
+	confHost := domain
 
 	if isRoom {
 		k = strings.TrimPrefix(k, "room:")
@@ -3852,7 +3848,8 @@ func (a *App) SyncBacklog(days int) error {
 		}
 	}
 	a.mu.RUnlock()
-	if client == nil || !connected {
+	// Server-side history sync is enabled by login Detail[31] (saveLogOnServer).
+	if client == nil || !connected || !client.saveLogOnServer {
 		return nil
 	}
 	_ = client.RequestStarredSync(lastStarID, lastStarUTC)
@@ -3956,6 +3953,7 @@ func (a *App) handleXMPPStarMessage(ev XMPPStarEvent) {
 		Date: date, Time: tm, UserID: uid, Type: ev.MType,
 		MessageID: msgID, Message: ev.Body, IsFile: ev.IsFile,
 		GroupChatKey: ev.FromJID, IsChatroom: ev.IsRoom, IsGroupchat: ev.IsRoom,
+		IsStarred: true,
 	}
 	go saveOMLogStarred(profDir, username, stub)
 }
@@ -4860,6 +4858,10 @@ func mergeMessageMetadata(cur *Message, incoming Message) bool {
 	}
 	if incoming.IsDelivered && !cur.IsDelivered {
 		cur.IsDelivered = true
+		updated = true
+	}
+	if incoming.IsStarred && !cur.IsStarred {
+		cur.IsStarred = true
 		updated = true
 	}
 	return updated

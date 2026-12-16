@@ -63,6 +63,37 @@ func deleteRoomPhotoFiles(profileDir, photoKey string) {
 	}
 }
 
+// normalizeRoomUpdatedDate converts the date shapes used by cmd44
+// (updatedISO, often RFC3339) and muc#owner dt attrs (UTC "YYYY-MM-DD HH:MM:SS")
+// to one comparable UTC string so the same instant never triggers a config refetch.
+func normalizeRoomUpdatedDate(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	for _, layout := range []string{
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02T15:04:05.999999999",
+		"2006-01-02T15:04:05",
+		"2006-01-02 15:04:05.999999999",
+		"2006-01-02 15:04:05",
+		"2006-01-02",
+	} {
+		if t, err := time.ParseInLocation(layout, s, time.UTC); err == nil {
+			return t.UTC().Format("2006-01-02T15:04:05")
+		}
+	}
+	return s
+}
+
+func sameRoomUpdatedDate(a, b string) bool {
+	if strings.TrimSpace(a) == "" || strings.TrimSpace(b) == "" {
+		return false
+	}
+	return normalizeRoomUpdatedDate(a) == normalizeRoomUpdatedDate(b)
+}
+
 // handleRoomListSync processes the cmd='44' reply (ChatRoom.RequestChatRoomLog):
 // entries are "roomKey|updatedDate|photoKey|lastMsgDate". This is how official
 // learns server photo keys the local DB does not have yet.
@@ -118,7 +149,7 @@ func (a *App) handleRoomListSync(body string, rsid int64) {
 				rc.AvatarURL = loadRoomAvatarDataURL(profDir, serverKey)
 				updates = append(updates, pending{roomBare: roomKey, serverKey: serverKey})
 			}
-			if updatedDate == "" || rc.UpdatedDate == "" || updatedDate != rc.UpdatedDate {
+			if !sameRoomUpdatedDate(updatedDate, rc.UpdatedDate) {
 				configFetches = append(configFetches, roomKey)
 			}
 			break
