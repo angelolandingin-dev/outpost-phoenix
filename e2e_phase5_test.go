@@ -21,6 +21,12 @@ import (
 //	OUTPOST_E2E_USER_A / OUTPOST_E2E_PASS_A  (default admin / admin)
 //	OUTPOST_E2E_USER_B / OUTPOST_E2E_PASS_B  (default bob / bob)
 
+type e2eRoomPhoto struct {
+	RoomBare string
+	Key      string
+	RSID     int64
+}
+
 type e2eInbox struct {
 	mu           sync.Mutex
 	messages     []Message
@@ -30,6 +36,10 @@ type e2eInbox struct {
 	roomInvites  []XMPPRoomInviteEvent
 	pins         []XMPPPinEvent
 	stars        []XMPPStarEvent
+	presences    []XMPPPresenceEvent
+	reactions    []XMPPReactionEvent
+	replaces     []XMPPReplaceEvent
+	roomPhotos   []e2eRoomPhoto
 }
 
 func e2eEnvOr(key, def string) string {
@@ -100,6 +110,26 @@ func (in *e2eInbox) callbacks() XMPPCallbacks {
 			in.stars = append(in.stars, ev)
 			in.mu.Unlock()
 		},
+		OnPresence: func(ev XMPPPresenceEvent) {
+			in.mu.Lock()
+			in.presences = append(in.presences, ev)
+			in.mu.Unlock()
+		},
+		OnReaction: func(ev XMPPReactionEvent) {
+			in.mu.Lock()
+			in.reactions = append(in.reactions, ev)
+			in.mu.Unlock()
+		},
+		OnReplace: func(ev XMPPReplaceEvent) {
+			in.mu.Lock()
+			in.replaces = append(in.replaces, ev)
+			in.mu.Unlock()
+		},
+		OnRoomPhotoKey: func(roomBare, photoKey string, rsid int64) {
+			in.mu.Lock()
+			in.roomPhotos = append(in.roomPhotos, e2eRoomPhoto{RoomBare: roomBare, Key: photoKey, RSID: rsid})
+			in.mu.Unlock()
+		},
 	}
 }
 
@@ -119,6 +149,30 @@ func (in *e2eInbox) starSnapshot() []XMPPStarEvent {
 	in.mu.Lock()
 	defer in.mu.Unlock()
 	return append([]XMPPStarEvent(nil), in.stars...)
+}
+
+func (in *e2eInbox) presenceSnapshot() []XMPPPresenceEvent {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	return append([]XMPPPresenceEvent(nil), in.presences...)
+}
+
+func (in *e2eInbox) reactionSnapshot() []XMPPReactionEvent {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	return append([]XMPPReactionEvent(nil), in.reactions...)
+}
+
+func (in *e2eInbox) replaceSnapshot() []XMPPReplaceEvent {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	return append([]XMPPReplaceEvent(nil), in.replaces...)
+}
+
+func (in *e2eInbox) roomPhotoSnapshot() []e2eRoomPhoto {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	return append([]e2eRoomPhoto(nil), in.roomPhotos...)
 }
 
 func (in *e2eInbox) roomPresenceSnapshot() []XMPPRoomPresenceEvent {
@@ -311,6 +365,57 @@ func TestPhase5E2ERooms(t *testing.T) {
 		}
 		return check(aliceIn.roomConfigSnapshot()) || check(bobIn.roomConfigSnapshot())
 	})
+
+	// Room file send: Alice uploads a file to the room; Bob approves the SI
+	// offer and receives the bytes through the relay.
+	roomFileDir := t.TempDir()
+	roomFilePath := filepath.Join(roomFileDir, "phase5-room.txt")
+	roomContent := []byte("outpost server room file " + time.Now().Format(time.RFC3339Nano) + "\n")
+	if err := os.WriteFile(roomFilePath, roomContent, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := alice.SendFile(roomJID, roomFilePath, "room file caption", true, false); err != nil {
+		t.Fatalf("Alice room SendFile: %v", err)
+	}
+	var roomGot Message
+	e2eWait(t, 20*time.Second, "Bob receives room file", func() bool {
+		for _, m := range bobIn.messagesSnapshot() {
+			if m.IsChatroom && m.IsFile && !m.IsOutgoing &&
+				(strings.Contains(m.FileName, "phase5-room") || strings.Contains(m.Message, "phase5-room")) {
+				roomGot = m
+				return true
+			}
+		}
+		return false
+	})
+	if strings.TrimSpace(roomGot.FilePath) == "" {
+		t.Fatalf("room file message has no local path: %+v", roomGot)
+	}
+	roomData, err := os.ReadFile(roomGot.FilePath)
+	if err != nil || !bytes.Equal(roomData, roomContent) {
+		t.Fatalf("room file content mismatch err=%v got=%d want=%d", err, len(roomData), len(roomContent))
+	}
+
+	// Room photo upload: Alice uploads a JPEG; active member Bob receives the
+	// cmd=114 photo key broadcast.
+	photoDir := t.TempDir()
+	roomPhotoKey := "C1E2E20261216.jpg"
+	roomPhotoPath := filepath.Join(photoDir, roomPhotoKey)
+	roomJPEG := append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, bytes.Repeat([]byte{0x11}, 300)...)
+	if err := os.WriteFile(roomPhotoPath, roomJPEG, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := alice.UploadRoomProfilePhoto(roomJID, roomPhotoPath); err != nil {
+		t.Fatalf("Alice UploadRoomProfilePhoto: %v", err)
+	}
+	e2eWait(t, 10*time.Second, "Bob receives cmd114 room photo key", func() bool {
+		for _, ev := range bobIn.roomPhotoSnapshot() {
+			if strings.EqualFold(bareJID(ev.RoomBare), roomJID) && ev.Key == roomPhotoKey {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 func TestPhase5E2EHistoryAndPins(t *testing.T) {
@@ -354,6 +459,33 @@ func TestPhase5E2EHistoryAndPins(t *testing.T) {
 	e2eWait(t, 10*time.Second, "Alice receives Bob DM", func() bool {
 		for _, m := range aliceIn.messagesSnapshot() {
 			if !m.IsChatroom && !m.IsOutgoing && strings.TrimSpace(m.Message) == dmB {
+				return true
+			}
+		}
+		return false
+	})
+
+	// Live edit + reaction: Alice edits and reacts to her DM; Bob receives
+	// the replace and reaction events.
+	editTable := "M" + time.Now().Format("200601")
+	editedA := dmA + " (edited)"
+	if err := alice.SendEditMessage(bobBare, dmAID, editedA, editTable, false, 0); err != nil {
+		t.Fatalf("Alice SendEditMessage: %v", err)
+	}
+	e2eWait(t, 10*time.Second, "Bob receives edit replace", func() bool {
+		for _, ev := range bobIn.replaceSnapshot() {
+			if ev.MessageID == dmAID && strings.TrimSpace(ev.NewBody) == editedA && !ev.IsDelete {
+				return true
+			}
+		}
+		return false
+	})
+	if err := alice.SendReaction(bobBare, dmAID, "👍", editTable, false, 0); err != nil {
+		t.Fatalf("Alice SendReaction: %v", err)
+	}
+	e2eWait(t, 10*time.Second, "Bob receives reaction", func() bool {
+		for _, ev := range bobIn.reactionSnapshot() {
+			if ev.MessageID == dmAID && ev.Emoji == "👍" {
 				return true
 			}
 		}
@@ -432,7 +564,7 @@ func TestPhase5E2EHistoryAndPins(t *testing.T) {
 	var histA Message
 	e2eWait(t, 12*time.Second, "Bob SyncBacklog history row for Alice DM", func() bool {
 		for _, m := range bob2In.messagesSnapshot() {
-			if !m.IsChatroom && !m.IsOutgoing && strings.TrimSpace(m.Message) == dmA {
+			if !m.IsChatroom && !m.IsOutgoing && (strings.TrimSpace(m.Message) == dmA || strings.TrimSpace(m.Message) == editedA) {
 				histA = m
 				return true
 			}
@@ -527,4 +659,61 @@ func TestPhase5E2ERelayAndFile(t *testing.T) {
 	if !bytes.Equal(data, content) {
 		t.Fatalf("received file content mismatch: got %d bytes %q, want %d bytes %q", len(data), data, len(content), content)
 	}
+
+	// Profile photo upload: Alice uploads a JPEG (uploadprofile='1'); Bob
+	// receives the profile-update presence carrying the new photo key.
+	photoDir := t.TempDir()
+	photoKey := "U1E2E20261216"
+	profilePhotoPath := filepath.Join(photoDir, photoKey+".jpg")
+	photoBytes := append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, bytes.Repeat([]byte{0x22}, 300)...)
+	if err := os.WriteFile(profilePhotoPath, photoBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := alice.UploadProfilePhoto(profilePhotoPath); err != nil {
+		t.Fatalf("Alice UploadProfilePhoto: %v", err)
+	}
+	aliceBare := bareJID(alice.myJID)
+	e2eWait(t, 10*time.Second, "Bob receives profile photo update presence", func() bool {
+		for _, ev := range bobIn.presenceSnapshot() {
+			if strings.EqualFold(bareJID(ev.FromJID), aliceBare) && ev.PhotoKey == photoKey {
+				return true
+			}
+		}
+		return false
+	})
+
+	// Offline file: Bob disconnects; Alice uploads a file to offline Bob; the
+	// server stores it and a fresh Bob login downloads it via the queued offer.
+	bob.Close()
+	time.Sleep(400 * time.Millisecond)
+	offDir := t.TempDir()
+	offPath := filepath.Join(offDir, "phase5-offline.txt")
+	offContent := []byte("outpost server offline file " + time.Now().Format(time.RFC3339Nano) + "\n")
+	if err := os.WriteFile(offPath, offContent, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := alice.SendFile(bobBare, offPath, "offline caption", false, false); err != nil {
+		t.Fatalf("Alice offline SendFile: %v", err)
+	}
+	profB2 := ensureOMProfileDir(t.TempDir(), userB)
+	bob2, bob2In := e2eLogin(t, host, port, userB, passB, userB, profB2)
+	var offGot Message
+	e2eWait(t, 20*time.Second, "Bob fresh login receives offline file", func() bool {
+		for _, m := range bob2In.messagesSnapshot() {
+			if m.IsFile && !m.IsOutgoing && !m.IsChatroom &&
+				(strings.Contains(m.FileName, "phase5-offline") || strings.Contains(m.Message, "phase5-offline")) {
+				offGot = m
+				return true
+			}
+		}
+		return false
+	})
+	if strings.TrimSpace(offGot.FilePath) == "" {
+		t.Fatalf("offline file message has no local path: %+v", offGot)
+	}
+	offData, err := os.ReadFile(offGot.FilePath)
+	if err != nil || !bytes.Equal(offData, offContent) {
+		t.Fatalf("offline file content mismatch err=%v got=%d want=%d", err, len(offData), len(offContent))
+	}
+	_ = bob2
 }
