@@ -369,7 +369,10 @@ func TestPhase5E2ERooms(t *testing.T) {
 	// Room file send: Alice uploads a file to the room; Bob approves the SI
 	// offer and receives the bytes through the relay.
 	roomFileDir := t.TempDir()
-	roomFilePath := filepath.Join(roomFileDir, "phase5-room.txt")
+	// The long filename pushes the comma-separated relay routing token past
+	// SOCKS5's 255-byte domain limit, exercising the raw-token plain path.
+	roomFileName := "phase5-room-" + strings.Repeat("longname-", 12) + "file.txt"
+	roomFilePath := filepath.Join(roomFileDir, roomFileName)
 	roomContent := []byte("outpost server room file " + time.Now().Format(time.RFC3339Nano) + "\n")
 	if err := os.WriteFile(roomFilePath, roomContent, 0o644); err != nil {
 		t.Fatal(err)
