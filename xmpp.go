@@ -543,10 +543,9 @@ func (c *XMPPClient) handshake(user, password string) error {
 		if err := waitForElement(dec, "proceed"); err != nil {
 			return fmt.Errorf("starttls negotiation failed: %w", err)
 		}
-		// OM.Client authenticates as the vendor name against its self-signed server cert with
-		// no custom validation in OM.Client; Go's verifier rejects that chain, so mirror the
-		// official client's effective trust here (same posture as the file relay dials below).
-		tlsConn := tls.Client(c.conn, &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12})
+		// Validate the server certificate against CA roots, falling back to a
+		// per-profile pin on first use for self-signed outpost-server certs.
+		tlsConn := tls.Client(c.conn, newServerTLSConfig(c.profileDir, c.host))
 		if err := tlsConn.Handshake(); err != nil {
 			return fmt.Errorf("tls handshake failed: %w", err)
 		}
@@ -2436,7 +2435,7 @@ func (c *XMPPClient) SendChatRoomForm(roomJID, roomName string, owners, admins, 
 }
 
 // SubmitRoomSettingsForm mirrors the Edit Chat Room save (frmCustomGroups.SubmitChatRoomForm):
-// same muc#owner IQ plus notify/adminonlychat/leaveroom attrs and optional pkey='' photo removal.
+// same muc#owner IQ plus notify/adminonlychat/leaveroom attrs and optional pkey=” photo removal.
 func (c *XMPPClient) SubmitRoomSettingsForm(roomJID, roomName string, owners, admins, members []string, adminOnly, allowLeave, clearPhoto, withEditAttrs bool) error {
 	bare := bareJID(strings.TrimSpace(roomJID))
 	if bare == "" {
@@ -3128,13 +3127,23 @@ func (c *XMPPClient) discoverStreamHost() {
 			if err != nil || bsResp.Query == nil || len(bsResp.Query.StreamHosts) == 0 {
 				continue
 			}
+			// Prefer the TLS relay (15122, ssl=1) so file payloads do not cross
+			// the LAN in cleartext; fall back to the plain SOCKS5 relay 15135.
 			sh := bsResp.Query.StreamHosts[0]
+			foundTLS := false
 			for _, cand := range bsResp.Query.StreamHosts {
-				// Skip the TLS relay (15122, +1000 from official Output Messenger's
-				// 14122) so plain file transfers pick the plain SOCKS5 relay 15135.
-				if cand.SSL == "" && cand.SSL2 == "" && cand.Port != 15122 && cand.Port > 0 {
+				if cand.Port > 0 && (cand.SSL != "" || cand.SSL2 != "" || cand.Port == 15122) {
 					sh = cand
+					foundTLS = true
 					break
+				}
+			}
+			if !foundTLS {
+				for _, cand := range bsResp.Query.StreamHosts {
+					if cand.Port > 0 && cand.SSL == "" && cand.SSL2 == "" {
+						sh = cand
+						break
+					}
 				}
 			}
 			host := strings.TrimSpace(sh.Host)
@@ -3323,14 +3332,14 @@ func (c *XMPPClient) sendFileInternal(toJID, filePath, caption string, isRoom, n
 	addr := net.JoinHostPort(dialHost, strconv.Itoa(streamPort))
 	var sock net.Conn
 	if streamSSL {
-		sock, err = tls.DialWithDialer(&net.Dialer{Timeout: 10 * time.Second}, "tcp", addr, &tls.Config{InsecureSkipVerify: true})
+		sock, err = dialServerTLS(c.profileDir, dialHost, addr, 10*time.Second)
 	} else {
 		sock, err = net.DialTimeout("tcp", addr, 10*time.Second)
 	}
 	if err != nil && dialHost != c.host && c.host != "" {
 		addr2 := net.JoinHostPort(c.host, strconv.Itoa(streamPort))
 		if streamSSL {
-			sock, err = tls.DialWithDialer(&net.Dialer{Timeout: 10 * time.Second}, "tcp", addr2, &tls.Config{InsecureSkipVerify: true})
+			sock, err = dialServerTLS(c.profileDir, c.host, addr2, 10*time.Second)
 		} else {
 			sock, err = net.DialTimeout("tcp", addr2, 10*time.Second)
 		}
@@ -3445,7 +3454,7 @@ func decryptOMEncryptedFile(srcPath, dstPath, encKey string) (int64, error) {
 
 // omSSLRelayConnect implements Output Messenger's OM.File.SSLFileRouter handshake on the TLS relay port (15122 for outpost-server):
 // 1. Plain TCP connect -> 2. Send raw UTF-8 hash/routing token -> 3. Read server banner -> 4. StartTLS upgrade.
-func omSSLRelayConnect(conn net.Conn, dst string) (net.Conn, error) {
+func (c *XMPPClient) omSSLRelayConnect(conn net.Conn, dst string) (net.Conn, error) {
 	_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
 	if _, err := conn.Write([]byte(dst)); err != nil {
 		return nil, err
@@ -3455,7 +3464,7 @@ func omSSLRelayConnect(conn net.Conn, dst string) (net.Conn, error) {
 	if err != nil || n == 0 {
 		return nil, fmt.Errorf("SSLFileRouter banner read failed: %v", err)
 	}
-	tlsConn := tls.Client(conn, &tls.Config{InsecureSkipVerify: true})
+	tlsConn := tls.Client(conn, newServerTLSConfig(c.profileDir, c.host))
 	if err := tlsConn.Handshake(); err != nil {
 		return nil, fmt.Errorf("SSLFileRouter StartTLS failed: %w", err)
 	}
@@ -3531,8 +3540,8 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 		}
 	}
 	orderedHosts := make([]rawStreamHost, 0, len(iq.Query.StreamHosts))
-	orderedHosts = append(orderedHosts, tier1Plain...)
 	orderedHosts = append(orderedHosts, tier1SSL...)
+	orderedHosts = append(orderedHosts, tier1Plain...)
 	orderedHosts = append(orderedHosts, tier2...)
 
 	// Compute routing hash / token once
@@ -3616,7 +3625,7 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 			break
 		}
 		if useOMSSL {
-			tlsConn, sslErr := omSSLRelayConnect(conn, socksDst)
+			tlsConn, sslErr := c.omSSLRelayConnect(conn, socksDst)
 			if sslErr != nil {
 				conn.Close()
 				continue
@@ -4210,14 +4219,14 @@ func (c *XMPPClient) uploadProfilePhotoTo(toJID, filePath string, isRoom bool) e
 	addr := net.JoinHostPort(dialHost, strconv.Itoa(streamPort))
 	var sock net.Conn
 	if streamSSL {
-		sock, err = tls.DialWithDialer(&net.Dialer{Timeout: 10 * time.Second}, "tcp", addr, &tls.Config{InsecureSkipVerify: true})
+		sock, err = dialServerTLS(c.profileDir, dialHost, addr, 10*time.Second)
 	} else {
 		sock, err = net.DialTimeout("tcp", addr, 10*time.Second)
 	}
 	if err != nil && dialHost != c.host && c.host != "" {
 		addr2 := net.JoinHostPort(c.host, strconv.Itoa(streamPort))
 		if streamSSL {
-			sock, err = tls.DialWithDialer(&net.Dialer{Timeout: 10 * time.Second}, "tcp", addr2, &tls.Config{InsecureSkipVerify: true})
+			sock, err = dialServerTLS(c.profileDir, c.host, addr2, 10*time.Second)
 		} else {
 			sock, err = net.DialTimeout("tcp", addr2, 10*time.Second)
 		}
