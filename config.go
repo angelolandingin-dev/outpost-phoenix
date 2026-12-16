@@ -1,0 +1,261 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+)
+
+type AppConfig struct {
+	ServerHost       string   `json:"serverHost"`
+	ServerPort       int      `json:"serverPort"`
+	Username         string   `json:"username"`
+	SavedPassword    string   `json:"savedPassword"`
+	RememberLogin    bool     `json:"rememberLogin"`
+	ProfileDir       string   `json:"profileDir"`
+	Theme            string   `json:"theme"`
+	Accent           string   `json:"accent"`
+	BgColor          string   `json:"bgColor"`
+	OutgoingColor    string   `json:"outgoingColor"`
+	ChatPattern      string   `json:"chatPattern"`
+	ChatWallpaper            string   `json:"chatWallpaper"`
+	WallpaperDim             int      `json:"wallpaperDim"`
+	WallpaperMatchSaturation int      `json:"wallpaperMatchSaturation"`
+	WallpaperMatchBrightness int      `json:"wallpaperMatchBrightness"`
+	AutoThemeFromWallpaper   bool     `json:"autoThemeFromWallpaper"`
+	FontFamily       string   `json:"fontFamily"`
+	ChatStyle        string   `json:"chatStyle"`
+	Density          string   `json:"density"`
+	FontSize         int      `json:"fontSize"`
+	UIScale          int      `json:"uiScale"`
+	BubbleRadius     int      `json:"bubbleRadius"`
+	SidebarWidth     int      `json:"sidebarWidth"`
+	MessageMaxWidth  int      `json:"messageMaxWidth"`
+	ShowAvatars      bool     `json:"showAvatars"`
+	Use24Hour        bool     `json:"use24Hour"`
+	CustomCSS        string   `json:"customCss"`
+	AlwaysOnTop          bool     `json:"alwaysOnTop"`
+	CloseToTray          bool     `json:"closeToTray"`
+	AutoStart            bool     `json:"autoStart"`
+	DesktopNotifications bool     `json:"desktopNotifications"`
+	NotificationPreview  bool     `json:"notificationPreview"`
+	DoNotDisturb         bool     `json:"doNotDisturb"`
+	FlashTaskbar         bool     `json:"flashTaskbar"`
+	PeopleOnlineOnly     bool     `json:"peopleOnlineOnly"`
+	SoundEnabled         bool     `json:"soundEnabled"`
+	SoundPreset          string   `json:"soundPreset"`
+	SoundVolume          int      `json:"soundVolume"`
+	BuzzSound            string   `json:"buzzSound"`
+	BuzzAnimEnabled      bool     `json:"buzzAnimEnabled"`
+	BuzzAnimStyle        string   `json:"buzzAnimStyle"`
+	BuzzBringToFront     bool     `json:"buzzBringToFront"`
+	ShowInlineImages     bool     `json:"showInlineImages"`
+	RenderMarkdown       bool     `json:"renderMarkdown"`
+	EnterToSend          bool     `json:"enterToSend"`
+	SendReadReceipts     bool     `json:"sendReadReceipts"`
+	SendTyping           bool     `json:"sendTyping"`
+	AlertTypes       []string `json:"alertTypes"`
+	StarredKeys      []string `json:"starredKeys"`
+	PinnedConvos     []string `json:"pinnedConvos"`
+	LeftRooms        []string `json:"leftRooms,omitempty"`
+	MutedConvos      []string `json:"mutedConvos"`
+	RecentConvos     []string `json:"recentConvos"`
+	QuickEmojis        []string `json:"quickEmojis"`
+	AutoCheckUpdates   bool     `json:"autoCheckUpdates"`
+	IncludePrereleases bool     `json:"includePrereleases"`
+	PersonalMessage    string   `json:"personalMessage"`
+}
+
+func defaultConfig() AppConfig {
+	return AppConfig{
+		ServerHost:       "127.0.0.1",
+		ServerPort:       14121,
+		Username:         "",
+		SavedPassword:    "",
+		RememberLogin:    true,
+		ProfileDir:       "",
+		Theme:            "obsidian",
+		Accent:           "#638cff",
+		BgColor:          "",
+		OutgoingColor:    "",
+		ChatPattern:      "none",
+		ChatWallpaper:            "",
+		WallpaperDim:             55,
+		WallpaperMatchSaturation: 35,
+		WallpaperMatchBrightness: 12,
+		AutoThemeFromWallpaper:   false,
+		FontFamily:       "system",
+		ChatStyle:        "bubbles",
+		Density:          "comfortable",
+		FontSize:         14,
+		UIScale:          100,
+		BubbleRadius:     15,
+		SidebarWidth:         292,
+		MessageMaxWidth:      86,
+		ShowAvatars:          true,
+		Use24Hour:            false,
+		CustomCSS:            "",
+		AlwaysOnTop:          false,
+		CloseToTray:          true,
+		DesktopNotifications: true,
+		NotificationPreview:  true,
+		DoNotDisturb:         false,
+		FlashTaskbar:         true,
+		PeopleOnlineOnly:     true,
+		SoundEnabled:         true,
+		SoundPreset:          "chime",
+		SoundVolume:          75,
+		BuzzSound:            "thunder",
+		BuzzAnimEnabled:      true,
+		BuzzAnimStyle:        "thunder",
+		BuzzBringToFront:     true,
+		ShowInlineImages:     true,
+		RenderMarkdown:       true,
+		EnterToSend:          true,
+		SendReadReceipts:     true,
+		SendTyping:           true,
+		AlertTypes:       []string{},
+		StarredKeys:      []string{},
+		PinnedConvos:     []string{},
+		LeftRooms:        []string{},
+		MutedConvos:      []string{},
+		RecentConvos:     []string{},
+		QuickEmojis:        []string{"❤️", "😂", "👍", "😮", "😢", "🔥", "🙏"},
+		AutoCheckUpdates:   true,
+		IncludePrereleases: false,
+	}
+}
+
+func configFilePath() string {
+	base, err := os.UserConfigDir()
+	if err != nil || base == "" {
+		base = os.TempDir()
+	}
+	return filepath.Join(base, "outpost-phoenix", "config.json")
+}
+
+func normalizeTheme(t string) string {
+	switch t {
+	case "obsidian", "warm", "midnight", "nord", "rosepine",
+		"catppuccin", "tokyonight", "dracula", "gruvbox", "forest",
+		"light", "latte", "solarized", "sakura":
+		return t
+	default:
+		return "obsidian"
+	}
+}
+
+func normalizeConfig(cfg *AppConfig) {
+	cfg.Theme = normalizeTheme(cfg.Theme)
+	if cfg.ServerPort <= 0 {
+		cfg.ServerPort = 14121
+	}
+	if cfg.Accent == "" {
+		cfg.Accent = "#638cff"
+	}
+	switch cfg.ChatPattern {
+	case "none", "dots", "grid", "diagonal", "gradient":
+	default:
+		cfg.ChatPattern = "none"
+	}
+	switch cfg.FontFamily {
+	case "system", "sans", "mono", "serif":
+	default:
+		cfg.FontFamily = "system"
+	}
+	if cfg.ChatStyle != "bubbles" && cfg.ChatStyle != "thread" {
+		cfg.ChatStyle = "bubbles"
+	}
+	if cfg.Density != "compact" && cfg.Density != "comfortable" && cfg.Density != "cozy" {
+		cfg.Density = "comfortable"
+	}
+	switch cfg.SoundPreset {
+	case "chime", "pop", "marimba", "woodtap", "bloop", "chord":
+	default:
+		cfg.SoundPreset = "chime"
+	}
+	switch cfg.BuzzSound {
+	case "thunder", "bees", "klaxon", "firestorm", "quake", "glitch", "classic", "sonar", "doorbell", "retro":
+	default:
+		cfg.BuzzSound = "thunder"
+	}
+	switch cfg.BuzzAnimStyle {
+	case "thunder", "bees", "klaxon", "firestorm", "quake", "glitch", "none", "shake", "pulse":
+	default:
+		cfg.BuzzAnimStyle = "thunder"
+	}
+	if cfg.SoundVolume < 10 || cfg.SoundVolume > 100 {
+		cfg.SoundVolume = 75
+	}
+	if cfg.WallpaperDim < 0 || cfg.WallpaperDim > 90 {
+		cfg.WallpaperDim = 55
+	}
+	if cfg.WallpaperMatchSaturation < 0 {
+		cfg.WallpaperMatchSaturation = 0
+	} else if cfg.WallpaperMatchSaturation > 100 {
+		cfg.WallpaperMatchSaturation = 100
+	}
+	if cfg.WallpaperMatchBrightness < 0 {
+		cfg.WallpaperMatchBrightness = 0
+	} else if cfg.WallpaperMatchBrightness > 100 {
+		cfg.WallpaperMatchBrightness = 100
+	}
+	if cfg.FontSize < 12 || cfg.FontSize > 18 {
+		cfg.FontSize = 14
+	}
+	if cfg.BubbleRadius < 6 || cfg.BubbleRadius > 22 {
+		cfg.BubbleRadius = 15
+	}
+	if cfg.SidebarWidth < 210 || cfg.SidebarWidth > 420 {
+		cfg.SidebarWidth = 292
+	}
+	if cfg.MessageMaxWidth < 55 || cfg.MessageMaxWidth > 100 {
+		cfg.MessageMaxWidth = 86
+	}
+	if cfg.AlertTypes == nil {
+		cfg.AlertTypes = []string{}
+	}
+	if cfg.StarredKeys == nil {
+		cfg.StarredKeys = []string{}
+	}
+	if cfg.PinnedConvos == nil {
+		cfg.PinnedConvos = []string{}
+	}
+	if cfg.LeftRooms == nil {
+		cfg.LeftRooms = []string{}
+	}
+	if cfg.MutedConvos == nil {
+		cfg.MutedConvos = []string{}
+	}
+	if cfg.RecentConvos == nil {
+		cfg.RecentConvos = []string{}
+	}
+	if len(cfg.QuickEmojis) == 0 {
+		cfg.QuickEmojis = []string{"❤️", "😂", "👍", "😮", "😢", "🔥", "🙏"}
+	}
+}
+
+func loadConfig() AppConfig {
+	cfg := defaultConfig()
+	data, err := os.ReadFile(configFilePath())
+	if err != nil {
+		return cfg
+	}
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return defaultConfig()
+	}
+	normalizeConfig(&cfg)
+	return cfg
+}
+
+func saveConfigFile(cfg AppConfig) error {
+	p := configFilePath()
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(p, data, 0o644)
+}

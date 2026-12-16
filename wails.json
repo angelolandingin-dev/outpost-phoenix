@@ -1,0 +1,11 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "Outpost Phoenix",
+  "outputfilename": "outpost-phoenix",
+  "frontend:dir": "frontend",
+  "frontend:build": "",
+  "frontend:install": "",
+  "author": {
+    "name": "angelolandingin-dev"
+  }
+}

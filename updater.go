@@ -1,0 +1,515 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/wailsapp/wails/v2/pkg/runtime"
+)
+
+type UpdateInfo struct {
+	CurrentVersion string `json:"currentVersion"`
+	LatestVersion  string `json:"latestVersion"`
+	HasUpdate      bool   `json:"hasUpdate"`
+	IsPrerelease   bool   `json:"isPrerelease"`
+	ReleaseURL     string `json:"releaseUrl"`
+	DownloadURL    string `json:"downloadUrl"`
+	AssetName      string `json:"assetName"`
+	AssetSize      int64  `json:"assetSize"`
+	ReleaseNotes   string `json:"releaseNotes"`
+	PublishedAt    string `json:"publishedAt"`
+	CheckedAt      string `json:"checkedAt"`
+	Error          string `json:"error"`
+}
+
+type githubRelease struct {
+	TagName     string `json:"tag_name"`
+	HTMLURL     string `json:"html_url"`
+	Body        string `json:"body"`
+	PublishedAt string `json:"published_at"`
+	Draft       bool   `json:"draft"`
+	Prerelease  bool   `json:"prerelease"`
+	Assets      []struct {
+		Name               string `json:"name"`
+		Size               int64  `json:"size"`
+		BrowserDownloadURL string `json:"browser_download_url"`
+	} `json:"assets"`
+}
+
+func splitSemver(v string) ([3]int, string) {
+	v = strings.TrimSpace(strings.TrimPrefix(v, "v"))
+	if idx := strings.IndexByte(v, '+'); idx != -1 {
+		v = v[:idx]
+	}
+	pre := ""
+	if idx := strings.IndexByte(v, '-'); idx != -1 {
+		pre = v[idx+1:]
+		v = v[:idx]
+	}
+	parts := strings.Split(v, ".")
+	var core [3]int
+	for i := 0; i < 3 && i < len(parts); i++ {
+		n, _ := strconv.Atoi(parts[i])
+		core[i] = n
+	}
+	return core, pre
+}
+
+func comparePrerelease(a, b string) int {
+	if a == b {
+		return 0
+	}
+	if a == "" {
+		return 1
+	}
+	if b == "" {
+		return -1
+	}
+	ap := strings.Split(a, ".")
+	bp := strings.Split(b, ".")
+	n := len(ap)
+	if len(bp) < n {
+		n = len(bp)
+	}
+	for i := 0; i < n; i++ {
+		if ap[i] == bp[i] {
+			continue
+		}
+		ai, aErr := strconv.Atoi(ap[i])
+		bi, bErr := strconv.Atoi(bp[i])
+		if aErr == nil && bErr == nil {
+			if ai > bi {
+				return 1
+			}
+			return -1
+		}
+		if aErr == nil {
+			return -1
+		}
+		if bErr == nil {
+			return 1
+		}
+		if ap[i] > bp[i] {
+			return 1
+		}
+		return -1
+	}
+	if len(ap) > len(bp) {
+		return 1
+	}
+	return -1
+}
+
+func isNewerVersion(latest, current string) bool {
+	lCore, lPre := splitSemver(latest)
+	cCore, cPre := splitSemver(current)
+	for i := 0; i < 3; i++ {
+		if lCore[i] != cCore[i] {
+			return lCore[i] > cCore[i]
+		}
+	}
+	return comparePrerelease(lPre, cPre) > 0
+}
+
+// shouldOfferRelease decides whether latest should be presented as an update.
+// Normally only a strictly newer version qualifies. Exception: when the user
+// has prereleases disabled but is currently running a prerelease build, the
+// latest stable release is offered even if its version core is lower (for
+// example after a beta line was deleted or abandoned). That is the escape
+// hatch back to the stable channel; without it a deleted beta line traps
+// the client because no stable version is ever "newer" than it.
+func shouldOfferRelease(latest, current string, includePrereleases bool, latestIsPrerelease bool) bool {
+	if isNewerVersion(latest, current) {
+		return true
+	}
+	if includePrereleases || latestIsPrerelease {
+		return false
+	}
+	_, curPre := splitSemver(current)
+	if curPre == "" {
+		return false
+	}
+	latest = strings.TrimSpace(strings.TrimPrefix(latest, "v"))
+	current = strings.TrimSpace(strings.TrimPrefix(current, "v"))
+	return latest != "" && !strings.EqualFold(latest, current)
+}
+
+type releaseCacheEntry struct {
+	etag string
+	info UpdateInfo
+}
+
+var (
+	updateCacheMu sync.Mutex
+	releaseCache  = map[bool]releaseCacheEntry{}
+)
+
+func fetchLatestReleaseViaRedirect(info UpdateInfo, includePrereleases bool) (UpdateInfo, bool) {
+	webURL := fmt.Sprintf("https://github.com/%s/%s/releases/latest", RepoOwner, RepoName)
+	req, err := http.NewRequest(http.MethodHead, webURL, nil)
+	if err != nil {
+		return info, false
+	}
+	req.Header.Set("User-Agent", fmt.Sprintf("OutpostPhoenix/%s", AppVersion))
+	noRedirectClient := &http.Client{
+		Timeout: 12 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := noRedirectClient.Do(req)
+	if err != nil {
+		return info, false
+	}
+	_ = resp.Body.Close()
+	loc := strings.TrimSpace(resp.Header.Get("Location"))
+	if loc == "" {
+		return info, false
+	}
+	const marker = "/releases/tag/"
+	idx := strings.Index(loc, marker)
+	if idx == -1 {
+		return info, false
+	}
+	tag := strings.TrimSpace(loc[idx+len(marker):])
+	if q := strings.IndexAny(tag, "?#/"); q != -1 {
+		tag = tag[:q]
+	}
+	if tag == "" {
+		return info, false
+	}
+	ver := strings.TrimPrefix(tag, "v")
+	info.LatestVersion = ver
+	info.ReleaseURL = fmt.Sprintf("https://github.com/%s/%s/releases/tag/%s", RepoOwner, RepoName, tag)
+	info.DownloadURL = fmt.Sprintf("https://github.com/%s/%s/releases/download/%s/Outpost-Phoenix-windows-amd64.exe", RepoOwner, RepoName, tag)
+	info.AssetName = "Outpost-Phoenix-windows-amd64.exe"
+	// The redirect target is always the latest stable release.
+	info.HasUpdate = shouldOfferRelease(ver, info.CurrentVersion, includePrereleases, false)
+	info.Error = ""
+	if info.HasUpdate && !isNewerVersion(ver, info.CurrentVersion) {
+		info.ReleaseNotes = fmt.Sprintf("You are running prerelease **v%s**. Switching to the stable channel: Outpost **%s** is the latest stable release. Click **Download & Restart** to switch, or **View on GitHub** for full release notes.", info.CurrentVersion, tag)
+	} else if info.HasUpdate {
+		info.ReleaseNotes = fmt.Sprintf("Outpost Phoenix **%s** is available. Click **Download & Restart** to update, or **View on GitHub** for full release notes.", tag)
+	} else {
+		info.ReleaseNotes = fmt.Sprintf("You are running the latest release (**%s**).", tag)
+	}
+	return info, true
+}
+
+func populateUpdateInfoFromRelease(info UpdateInfo, rel githubRelease, includePrereleases bool) UpdateInfo {
+	info.LatestVersion = strings.TrimPrefix(rel.TagName, "v")
+	info.IsPrerelease = rel.Prerelease || strings.Contains(info.LatestVersion, "-")
+	info.ReleaseURL = rel.HTMLURL
+	info.ReleaseNotes = rel.Body
+	info.PublishedAt = rel.PublishedAt
+	info.HasUpdate = shouldOfferRelease(info.LatestVersion, info.CurrentVersion, includePrereleases, info.IsPrerelease)
+	if info.HasUpdate && !isNewerVersion(info.LatestVersion, info.CurrentVersion) {
+		info.ReleaseNotes = fmt.Sprintf("You are running prerelease **v%s** and prereleases are disabled. The latest stable release is **v%s**.\n\n%s", info.CurrentVersion, info.LatestVersion, info.ReleaseNotes)
+	}
+
+	for _, asset := range rel.Assets {
+		lower := strings.ToLower(asset.Name)
+		if !strings.HasSuffix(lower, ".exe") {
+			continue
+		}
+		// Never pick the NSIS installer for in-app binary self-update
+		if strings.Contains(lower, "setup") || strings.Contains(lower, "installer") {
+			continue
+		}
+		info.DownloadURL = asset.BrowserDownloadURL
+		info.AssetName = asset.Name
+		info.AssetSize = asset.Size
+		if strings.Contains(lower, "amd64") || strings.Contains(lower, "windows") {
+			break
+		}
+	}
+	return info
+}
+
+func fetchLatestReleaseInfo(includePrereleases bool) UpdateInfo {
+	info := UpdateInfo{
+		CurrentVersion: strings.TrimPrefix(AppVersion, "v"),
+		CheckedAt:      time.Now().Format(time.RFC3339),
+		ReleaseURL:     fmt.Sprintf("https://github.com/%s/%s/releases", RepoOwner, RepoName),
+	}
+
+	updateCacheMu.Lock()
+	cached := releaseCache[includePrereleases]
+	updateCacheMu.Unlock()
+
+	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/%s/releases/latest", RepoOwner, RepoName)
+	if includePrereleases {
+		apiURL = fmt.Sprintf("https://api.github.com/repos/%s/%s/releases?per_page=20", RepoOwner, RepoName)
+	}
+	req, err := http.NewRequest(http.MethodGet, apiURL, nil)
+	if err != nil {
+		info.Error = err.Error()
+		return info
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", fmt.Sprintf("OutpostPhoenix/%s", AppVersion))
+	if cached.etag != "" {
+		req.Header.Set("If-None-Match", cached.etag)
+	}
+
+	client := &http.Client{Timeout: 15 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		if fallback, ok := fetchLatestReleaseViaRedirect(info, includePrereleases); ok {
+			return fallback
+		}
+		info.Error = fmt.Sprintf("update check failed: %v", err)
+		return info
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusNotModified && cached.info.LatestVersion != "" {
+		cachedInfo := cached.info
+		cachedInfo.CurrentVersion = info.CurrentVersion
+		cachedInfo.CheckedAt = info.CheckedAt
+		cachedInfo.HasUpdate = shouldOfferRelease(cachedInfo.LatestVersion, cachedInfo.CurrentVersion, includePrereleases, cachedInfo.IsPrerelease)
+		cachedInfo.Error = ""
+		return cachedInfo
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		info.LatestVersion = info.CurrentVersion
+		return info
+	}
+	if resp.StatusCode != http.StatusOK {
+		if fallback, ok := fetchLatestReleaseViaRedirect(info, includePrereleases); ok {
+			return fallback
+		}
+		info.Error = fmt.Sprintf("GitHub API returned status %d", resp.StatusCode)
+		return info
+	}
+
+	var chosen githubRelease
+	if includePrereleases {
+		var rels []githubRelease
+		if err := json.NewDecoder(resp.Body).Decode(&rels); err != nil {
+			if fallback, ok := fetchLatestReleaseViaRedirect(info, includePrereleases); ok {
+				return fallback
+			}
+			info.Error = fmt.Sprintf("failed to decode releases: %v", err)
+			return info
+		}
+		found := false
+		for _, r := range rels {
+			if r.Draft || strings.TrimSpace(r.TagName) == "" {
+				continue
+			}
+			if !found || isNewerVersion(strings.TrimPrefix(r.TagName, "v"), strings.TrimPrefix(chosen.TagName, "v")) {
+				chosen = r
+				found = true
+			}
+		}
+		if !found {
+			info.LatestVersion = info.CurrentVersion
+			return info
+		}
+	} else {
+		if err := json.NewDecoder(resp.Body).Decode(&chosen); err != nil {
+			if fallback, ok := fetchLatestReleaseViaRedirect(info, includePrereleases); ok {
+				return fallback
+			}
+			info.Error = fmt.Sprintf("failed to decode release: %v", err)
+			return info
+		}
+	}
+
+	info = populateUpdateInfoFromRelease(info, chosen, includePrereleases)
+
+	if etag := strings.TrimSpace(resp.Header.Get("ETag")); etag != "" {
+		updateCacheMu.Lock()
+		releaseCache[includePrereleases] = releaseCacheEntry{etag: etag, info: info}
+		updateCacheMu.Unlock()
+	}
+
+	return info
+}
+
+func cleanupOldBinary() {
+	exePath, err := os.Executable()
+	if err != nil {
+		return
+	}
+	removeOld := func() {
+		_ = os.Remove(exePath + ".old")
+		_ = os.Remove(exePath + ".new")
+		if matches, err := filepath.Glob(exePath + ".old.*"); err == nil {
+			for _, m := range matches {
+				_ = os.Remove(m)
+			}
+		}
+	}
+	removeOld()
+	go func() {
+		time.Sleep(2 * time.Second)
+		removeOld()
+	}()
+}
+
+func downloadAndApplyUpdate(ctx context.Context, downloadURL string, beforeExit func()) error {
+	if !strings.HasPrefix(downloadURL, "https://github.com/") &&
+		!strings.HasPrefix(downloadURL, "https://objects.githubusercontent.com/") {
+		return errors.New("refusing to download update from untrusted host")
+	}
+
+	exePath, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("cannot locate current executable: %w", err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", fmt.Sprintf("om-receiver/%s", AppVersion))
+
+	client := &http.Client{Timeout: 5 * time.Minute}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("download failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("download returned HTTP %d", resp.StatusCode)
+	}
+
+	newPath := exePath + ".new"
+	oldPath := exePath + ".old"
+	_ = os.Remove(newPath)
+
+	out, err := os.Create(newPath)
+	if err != nil {
+		return fmt.Errorf("cannot write update file (try moving exe to a writable folder): %w", err)
+	}
+
+	total := resp.ContentLength
+	var downloaded int64
+	hasher := sha256.New()
+	buf := make([]byte, 32*1024)
+	lastPct := -1
+
+	for {
+		n, readErr := resp.Body.Read(buf)
+		if n > 0 {
+			if _, writeErr := out.Write(buf[:n]); writeErr != nil {
+				out.Close()
+				_ = os.Remove(newPath)
+				return fmt.Errorf("write error: %w", writeErr)
+			}
+			_, _ = hasher.Write(buf[:n])
+			downloaded += int64(n)
+			if total > 0 && ctx != nil {
+				pct := int(downloaded * 100 / total)
+				if pct != lastPct {
+					lastPct = pct
+					runtime.EventsEmit(ctx, "update:progress", map[string]any{
+						"percent":    pct,
+						"downloaded": downloaded,
+						"total":      total,
+					})
+				}
+			}
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			out.Close()
+			_ = os.Remove(newPath)
+			return fmt.Errorf("stream interrupted: %w", readErr)
+		}
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(newPath)
+		return err
+	}
+
+	f, err := os.Open(newPath)
+	if err != nil {
+		return err
+	}
+	magic := make([]byte, 2)
+	_, readErr := io.ReadFull(f, magic)
+	f.Close()
+	if readErr != nil || magic[0] != 'M' || magic[1] != 'Z' {
+		_ = os.Remove(newPath)
+		return errors.New("downloaded file is not a valid Windows executable")
+	}
+
+	// Verify SHA-256 against release SHA256SUMS.txt when available
+	actualHash := hex.EncodeToString(hasher.Sum(nil))
+	if idx := strings.LastIndex(downloadURL, "/"); idx > 0 {
+		assetFile := downloadURL[idx+1:]
+		sumsURL := downloadURL[:idx+1] + "SHA256SUMS.txt"
+		if sReq, err := http.NewRequestWithContext(ctx, http.MethodGet, sumsURL, nil); err == nil {
+			sReq.Header.Set("User-Agent", fmt.Sprintf("om-receiver/%s", AppVersion))
+			if sResp, err := client.Do(sReq); err == nil {
+				if sResp.StatusCode == http.StatusOK {
+					if rawSums, err := io.ReadAll(io.LimitReader(sResp.Body, 32*1024)); err == nil {
+						for _, line := range strings.Split(string(rawSums), "\n") {
+							fields := strings.Fields(line)
+							if len(fields) >= 2 && strings.EqualFold(filepath.Base(fields[1]), assetFile) {
+								if !strings.EqualFold(fields[0], actualHash) {
+									_ = sResp.Body.Close()
+									_ = os.Remove(newPath)
+									return errors.New("update checksum verification failed")
+								}
+								break
+							}
+						}
+					}
+				}
+				_ = sResp.Body.Close()
+			}
+		}
+	}
+
+	if err := os.Remove(oldPath); err != nil && !os.IsNotExist(err) {
+		// Previous .old may still be held by an older lingering process; use a unique backup name
+		oldPath = fmt.Sprintf("%s.old.%d", exePath, os.Getpid())
+	}
+	if err := os.Rename(exePath, oldPath); err != nil {
+		_ = os.Remove(newPath)
+		return fmt.Errorf("could not swap current binary: %w", err)
+	}
+	if err := os.Rename(newPath, exePath); err != nil {
+		_ = os.Rename(oldPath, exePath)
+		return fmt.Errorf("could not install new binary: %w", err)
+	}
+
+	if beforeExit != nil {
+		beforeExit()
+	}
+
+	cmd := exec.Command(exePath, "--updated")
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("updated successfully, please reopen manually: %w", err)
+	}
+
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		if ctx != nil {
+			runtime.Quit(ctx)
+		}
+		time.Sleep(500 * time.Millisecond)
+		os.Exit(0)
+	}()
+	return nil
+}
