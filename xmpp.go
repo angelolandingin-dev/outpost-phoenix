@@ -246,25 +246,25 @@ type XMPPClient struct {
 }
 
 type pendingIncomingFile struct {
-	SID               string
-	Hash              string
-	FromJID           string
-	FileName          string
-	FileDescription   string
-	Size              int64
-	MessageID         string
-	ReplyMessageID    string
-	DT                string
-	IsRoom            bool
-	ChatroomKey       string
-	NeedAck           bool
-	IsDownloadProfile bool
+	SID                   string
+	Hash                  string
+	FromJID               string
+	FileName              string
+	FileDescription       string
+	Size                  int64
+	MessageID             string
+	ReplyMessageID        string
+	DT                    string
+	IsRoom                bool
+	ChatroomKey           string
+	NeedAck               bool
+	IsDownloadProfile     bool
 	IsDownloadRoomProfile bool
-	IsOffline         bool
-	SessionID         string
-	EncKey            string
-	EncFileSize       int64
-	CreatedAt         time.Time
+	IsOffline             bool
+	SessionID             string
+	EncKey                string
+	EncFileSize           int64
+	CreatedAt             time.Time
 }
 
 var htmlTagRe = regexp.MustCompile(`<[^>]+>`)
@@ -943,37 +943,37 @@ func (c *XMPPClient) keepaliveLoop() {
 }
 
 type rawIQ struct {
-	Type                string    `xml:"type,attr"`
-	ID                  string    `xml:"id,attr"`
-	From                string    `xml:"from,attr"`
-	To                  string    `xml:"to,attr"`
-	Hash                string    `xml:"hash,attr"`
-	MessageID           string    `xml:"messageid,attr"`
-	ReplyMessageID      string    `xml:"replymessageid,attr"`
-	RID                 string    `xml:"rid,attr"`
-	DT                  string    `xml:"dt,attr"`
-	Chatroom            string    `xml:"chatroom,attr"`
-	ChatroomKey         string    `xml:"chatroomkey,attr"`
-	FDescription        string    `xml:"fdescription,attr"`
-	Ack                 string    `xml:"ack,attr"`
-	Silent              string    `xml:"silent,attr"`
-	SyncLog             string    `xml:"synclog,attr"`
-	UploadProfile       string    `xml:"uploadprofile,attr"`
-	UploadRoomProfile   string    `xml:"uploadroomprofile,attr"`
-	DownloadProfile     string    `xml:"downloadprofile,attr"`
-	DownloadRoomProfile string    `xml:"downloadroomprofile,attr"`
-	Offline             string    `xml:"offline,attr"`
-	SessionID           string    `xml:"sid,attr"`
-	Enc                 string    `xml:"enc,attr"`
-	EncKey              string    `xml:"enckey,attr"`
-	EncFileSize         int64     `xml:"encfilesize,attr"`
+	Type                string     `xml:"type,attr"`
+	ID                  string     `xml:"id,attr"`
+	From                string     `xml:"from,attr"`
+	To                  string     `xml:"to,attr"`
+	Hash                string     `xml:"hash,attr"`
+	MessageID           string     `xml:"messageid,attr"`
+	ReplyMessageID      string     `xml:"replymessageid,attr"`
+	RID                 string     `xml:"rid,attr"`
+	DT                  string     `xml:"dt,attr"`
+	Chatroom            string     `xml:"chatroom,attr"`
+	ChatroomKey         string     `xml:"chatroomkey,attr"`
+	FDescription        string     `xml:"fdescription,attr"`
+	Ack                 string     `xml:"ack,attr"`
+	Silent              string     `xml:"silent,attr"`
+	SyncLog             string     `xml:"synclog,attr"`
+	UploadProfile       string     `xml:"uploadprofile,attr"`
+	UploadRoomProfile   string     `xml:"uploadroomprofile,attr"`
+	DownloadProfile     string     `xml:"downloadprofile,attr"`
+	DownloadRoomProfile string     `xml:"downloadroomprofile,attr"`
+	Offline             string     `xml:"offline,attr"`
+	SessionID           string     `xml:"sid,attr"`
+	Enc                 string     `xml:"enc,attr"`
+	EncKey              string     `xml:"enckey,attr"`
+	EncFileSize         int64      `xml:"encfilesize,attr"`
 	Attrs               []xml.Attr `xml:",any,attr"`
-	Bind                *rawBind  `xml:"bind"`
-	Query               *rawQuery `xml:"query"`
-	SI                  *rawSI    `xml:"si"`
-	VCard               *rawVCard `xml:"vCard"`
-	Ping                *struct{} `xml:"ping"`
-	InnerXML            string    `xml:",innerxml"`
+	Bind                *rawBind   `xml:"bind"`
+	Query               *rawQuery  `xml:"query"`
+	SI                  *rawSI     `xml:"si"`
+	VCard               *rawVCard  `xml:"vCard"`
+	Ping                *struct{}  `xml:"ping"`
+	InnerXML            string     `xml:",innerxml"`
 }
 
 type rawVCard struct {
@@ -1066,12 +1066,12 @@ type rawStreamHostUsed struct {
 }
 
 type rawRosterItem struct {
-	JID             string `xml:"jid,attr"`
-	Name            string `xml:"name,attr"`
-	Email           string `xml:"email,attr"`
-	Status          string `xml:"status,attr"`
-	PersonalMessage string `xml:"personalmessage,attr"`
-	PMsg            string `xml:"pmsg,attr"`
+	JID             string   `xml:"jid,attr"`
+	Name            string   `xml:"name,attr"`
+	Email           string   `xml:"email,attr"`
+	Status          string   `xml:"status,attr"`
+	PersonalMessage string   `xml:"personalmessage,attr"`
+	PMsg            string   `xml:"pmsg,attr"`
 	PhotoKey        string   `xml:"pk,attr"`
 	Subscription    string   `xml:"subscription,attr"`
 	HD              string   `xml:"hd,attr"`
@@ -1104,6 +1104,10 @@ type rawMessage struct {
 	MType          string             `xml:"mtype,attr"`
 	IsHTML         string             `xml:"ishtml,attr"`
 	FileAttr       string             `xml:"file,attr"`
+	FiAttr         string             `xml:"fi,attr"`
+	Offline        string             `xml:"offline,attr"`
+	GCKey          string             `xml:"gckey,attr"`
+	F              string             `xml:"f,attr"`
 	MTable         string             `xml:"mtable,attr"`
 	RM             string             `xml:"rm,attr"`
 	Priority       string             `xml:"priority,attr"`
@@ -1162,20 +1166,20 @@ type rawPresenceX struct {
 }
 
 type rawPresence struct {
-	From               string         `xml:"from,attr"`
-	Type               string         `xml:"type,attr"`
-	Chatroom           string         `xml:"chatroom,attr"`
-	Bulk               string         `xml:"bulk,attr"`
-	SyncPersonalMessage string        `xml:"syncpersonalmessage,attr"`
-	Profile            string         `xml:"profile,attr"`
-	TClient            string         `xml:"tclient,attr"`
-	NID                string         `xml:"nid,attr"`
-	API                string         `xml:"api,attr"`
-	NSID               string         `xml:"nsid,attr"`
-	Received           string         `xml:"received,attr"`
-	Show               string         `xml:"show"`
-	Status             string         `xml:"status"`
-	XList              []rawPresenceX `xml:"x"`
+	From                string         `xml:"from,attr"`
+	Type                string         `xml:"type,attr"`
+	Chatroom            string         `xml:"chatroom,attr"`
+	Bulk                string         `xml:"bulk,attr"`
+	SyncPersonalMessage string         `xml:"syncpersonalmessage,attr"`
+	Profile             string         `xml:"profile,attr"`
+	TClient             string         `xml:"tclient,attr"`
+	NID                 string         `xml:"nid,attr"`
+	API                 string         `xml:"api,attr"`
+	NSID                string         `xml:"nsid,attr"`
+	Received            string         `xml:"received,attr"`
+	Show                string         `xml:"show"`
+	Status              string         `xml:"status"`
+	XList               []rawPresenceX `xml:"x"`
 }
 
 func (c *XMPPClient) readLoop() {
@@ -1264,9 +1268,9 @@ func parseRoomConfigIQ(iq rawIQ) (XMPPRoomConfigEvent, bool) {
 			for _, v := range f.Values {
 				v = strings.TrimSpace(v)
 				display := ""
-				if idx := strings.Index(v, "||"); idx >= 0 {
-					display = strings.TrimSpace(v[idx+2:])
-					v = v[:idx]
+				if parts := strings.SplitN(v, "||", 3); len(parts) >= 2 {
+					v = parts[0]
+					display = strings.TrimSpace(parts[1])
 				}
 				if b := bareJID(v); b != "" {
 					vals = append(vals, b)
@@ -1495,25 +1499,25 @@ func (c *XMPPClient) handleIQ(iq rawIQ) {
 			}
 		}
 		c.incomingFiles[sid] = pendingIncomingFile{
-			SID:               sid,
-			Hash:              siHash,
-			FromJID:           iq.From,
-			FileName:          fname,
-			FileDescription:   fileDesc,
-			Size:              iq.SI.File.Size,
-			MessageID:         siMsgID,
-			ReplyMessageID:    siReplyID,
-			DT:                strings.TrimSpace(iq.DT),
-			IsRoom:            isRoom,
-			ChatroomKey:       roomKey,
-			NeedAck:           iq.Ack == "1" || iq.SI.Ack == "1",
-			IsDownloadProfile: isDownloadProfile,
+			SID:                   sid,
+			Hash:                  siHash,
+			FromJID:               iq.From,
+			FileName:              fname,
+			FileDescription:       fileDesc,
+			Size:                  iq.SI.File.Size,
+			MessageID:             siMsgID,
+			ReplyMessageID:        siReplyID,
+			DT:                    strings.TrimSpace(iq.DT),
+			IsRoom:                isRoom,
+			ChatroomKey:           roomKey,
+			NeedAck:               iq.Ack == "1" || iq.SI.Ack == "1",
+			IsDownloadProfile:     isDownloadProfile,
 			IsDownloadRoomProfile: isDownloadRoomProfile,
-			IsOffline:         isOffline,
-			SessionID:         sessID,
-			EncKey:            encKey,
-			EncFileSize:       encSize,
-			CreatedAt:         time.Now(),
+			IsOffline:             isOffline,
+			SessionID:             sessID,
+			EncKey:                encKey,
+			EncFileSize:           encSize,
+			CreatedAt:             time.Now(),
 		}
 		c.incomingMu.Unlock()
 		logFileRxLine("SI sid=%s hash=%s from=%s room=%v offline=%v size=%d encKeyLen=%d encSize=%d internal=%v", sid, siHash, iq.From, isRoom, isOffline, iq.SI.File.Size, len(encKey), encSize, isInternalSI)
@@ -1753,6 +1757,12 @@ func mapOMShowStatus(show string) string {
 }
 
 func (c *XMPPClient) handleMessage(rm rawMessage) {
+	// cmd='61' ends an mt='15' history/star sync batch; its rows were already
+	// delivered as normal message/star stanzas, so never turn the marker into
+	// a message (even if a server sends it with a chat-ish type or body).
+	if rm.Cmd == "61" {
+		return
+	}
 	// Read-state sync (official CAD dispatch is by cmd regardless of type):
 	// cmd=74 replies and cmd=89 activity log.
 	if rm.Cmd == "74" || rm.Cmd == "89" {
@@ -1964,7 +1974,7 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 				Body:      rm.Body,
 				MType:     rm.MType,
 				DT:        rm.DT,
-				IsFile:    rm.FileAttr == "1",
+				IsFile:    rm.FileAttr == "1" || rm.FiAttr == "1",
 				IsRoom:    rm.Chatroom == "1" || strings.Contains(fromBare, "@conference."),
 			})
 		}
@@ -1994,7 +2004,7 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 		}
 	}
 
-	isRoom := rm.Type == "groupchat" || rm.Chatroom == "1" || strings.Contains(rm.From, "@conference.")
+	isRoom := rm.Type == "groupchat" || rm.Chatroom == "1" || strings.Contains(rm.From, "@conference.") || strings.TrimSpace(rm.GCKey) != ""
 	if !isRoom && strings.Contains(rm.From, "/") {
 		c.peerResMu.Lock()
 		c.peerResources[strings.ToLower(bareFrom)] = strings.TrimSpace(rm.From)
@@ -2178,9 +2188,10 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 	}
 
 	msgTime := time.Now()
-	isBacklog := false
+	offlineRow := strings.EqualFold(strings.TrimSpace(rm.Offline), "true") || strings.TrimSpace(rm.Offline) == "1"
+	isBacklog := offlineRow
 	if dtStr := strings.TrimSpace(rm.DT); dtStr != "" {
-		for _, layout := range []string{"2006-01-02 15:04:05", time.RFC3339, "2006-01-02T15:04:05"} {
+		for _, layout := range []string{"2006-01-02 15:04:05", time.RFC3339Nano, time.RFC3339, "2006-01-02T15:04:05"} {
 			if parsed, err := time.ParseInLocation(layout, dtStr, time.UTC); err == nil {
 				msgTime = parsed.Local()
 				if time.Since(msgTime) > 90*time.Second {
@@ -2270,7 +2281,7 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 		IsChatroom:        isRoom,
 		IsOutgoing:        isOutgoing,
 		IsHTML:            rm.IsHTML == "1",
-		IsFile:            rm.FileAttr == "1",
+		IsFile:            rm.FileAttr == "1" || rm.FiAttr == "1",
 		MessageID:         msgID,
 		ReplyMessageID:    replyID,
 		Message:           body,
@@ -2281,15 +2292,23 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 		IsServerDelivered: isOutgoing,
 		RemoteServerID:    rsidVal,
 		VotedUsers:        strings.TrimSpace(rm.VM),
-		IsUnread:          !isOutgoing && !isRoom,
+		IsUnread:          !isOutgoing && !isRoom && !isBacklog,
 	}
 	if isOutgoing {
 		msg.Type = "S"
 	}
 	if isRoom {
-		roomKey := bareFrom
-		if !strings.Contains(roomKey, "@conference.") && strings.Contains(bareTo, "@conference.") {
-			roomKey = bareTo
+		roomKey := bareJID(strings.TrimSpace(rm.GCKey))
+		if roomKey == "" {
+			roomKey = bareFrom
+			if !strings.Contains(roomKey, "@conference.") && strings.Contains(bareTo, "@conference.") {
+				roomKey = bareTo
+			}
+			if !strings.Contains(roomKey, "@conference.") {
+				if f := bareJID(strings.TrimSpace(rm.F)); strings.Contains(f, "@") {
+					roomKey = f
+				}
+			}
 		}
 		msg.ChatKey = roomKey
 		msg.GroupChatKey = roomKey
@@ -3111,7 +3130,9 @@ func (c *XMPPClient) discoverStreamHost() {
 			}
 			sh := bsResp.Query.StreamHosts[0]
 			for _, cand := range bsResp.Query.StreamHosts {
-				if cand.SSL == "" && cand.SSL2 == "" && cand.Port != 14122 && cand.Port > 0 {
+				// Skip the TLS relay (15122, +1000 from official Output Messenger's
+				// 14122) so plain file transfers pick the plain SOCKS5 relay 15135.
+				if cand.SSL == "" && cand.SSL2 == "" && cand.Port != 15122 && cand.Port > 0 {
 					sh = cand
 					break
 				}
@@ -3422,7 +3443,7 @@ func decryptOMEncryptedFile(srcPath, dstPath, encKey string) (int64, error) {
 	return int64(len(plain)), nil
 }
 
-// omSSLRelayConnect implements Output Messenger's OM.File.SSLFileRouter handshake on port 14122:
+// omSSLRelayConnect implements Output Messenger's OM.File.SSLFileRouter handshake on the TLS relay port (15122 for outpost-server):
 // 1. Plain TCP connect -> 2. Send raw UTF-8 hash/routing token -> 3. Read server banner -> 4. StartTLS upgrade.
 func omSSLRelayConnect(conn net.Conn, dst string) (net.Conn, error) {
 	_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
@@ -3462,7 +3483,7 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 	logFileRxLine("BS HIT sid=%s hash=%s room=%v offline=%v size=%d socksDstPending=%s", sid, pending.Hash, pending.IsRoom, pending.IsOffline, pending.Size, pending.Hash)
 
 	// Order streamhosts:
-	// 1. Server relay (non-SSL 14127 first, then OM SSLFileRouter 14122) — avoids 20s stalls on unreachable peer LAN IPs
+	// 1. Server relay (non-SSL 15135 first, then OM SSLFileRouter 15122) — avoids 20s stalls on unreachable peer LAN IPs
 	// 2. Peer direct streamhosts (fast 2s timeout, no c.host fallback on peer P2P ports)
 	c.streamMu.RLock()
 	knownStreamer := c.streamerJID
@@ -3495,7 +3516,7 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 			strings.Contains(j, "streamer") || strings.Contains(j, "proxy")
 	}
 	isOMSSLHost := func(sh rawStreamHost) bool {
-		return sh.SSL != "" || sh.SSL2 != "" || sh.Port == 14122
+		return sh.SSL != "" || sh.SSL2 != "" || sh.Port == 15122
 	}
 	var tier1Plain, tier1SSL, tier2 []rawStreamHost
 	for _, sh := range iq.Query.StreamHosts {
@@ -3605,7 +3626,7 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 			break
 		}
 		_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
-		// Standard SOCKS5 greeting (port 14127)
+		// Standard SOCKS5 greeting (port 15135)
 		if _, err := conn.Write([]byte{0x05, 0x01, 0x00}); err != nil {
 			conn.Close()
 			continue
