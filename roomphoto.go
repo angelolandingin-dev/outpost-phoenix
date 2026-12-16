@@ -622,7 +622,11 @@ func (a *App) UploadRoomPhoto(req RoomPhotoUploadRequest) (SendResult, error) {
 		myIDPart = generateHexID(6)
 	}
 	photoKey := fmt.Sprintf("C%s%s.jpg", myIDPart, time.Now().Format("0102150405"))
-	tmpPhoto := filepath.Join(os.TempDir(), photoKey)
+	tmpDir := filepath.Join(os.TempDir(), "outpost-phoenix")
+	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
+		return SendResult{OK: false, Detail: err.Error()}, err
+	}
+	tmpPhoto := filepath.Join(tmpDir, photoKey)
 	if err := os.WriteFile(tmpPhoto, photoJPEG, 0o600); err != nil {
 		return SendResult{OK: false, Detail: err.Error()}, err
 	}

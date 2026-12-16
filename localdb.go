@@ -14,18 +14,11 @@ import (
 
 var omLogWriteMu sync.Mutex
 
-// cleanupLegacyLocalDB removes the deprecated Outpost history.db cache files
-// left behind by versions prior to v0.9.0 so OMLog.db3 is the sole database.
+// cleanupLegacyLocalDB removes deprecated history.db cache files from Phoenix's own config dir.
 func cleanupLegacyLocalDB() {
 	dir := filepath.Dir(configFilePath())
 	for _, name := range []string{"history.db", "history.db-wal", "history.db-shm"} {
 		_ = os.Remove(filepath.Join(dir, name))
-	}
-	if localApp := os.Getenv("LOCALAPPDATA"); localApp != "" {
-		outpostDir := filepath.Join(localApp, "Outpost")
-		for _, name := range []string{"history.db", "history.db-wal", "history.db-shm"} {
-			_ = os.Remove(filepath.Join(outpostDir, name))
-		}
 	}
 }
 
@@ -47,33 +40,114 @@ func sanitizeProfileFolderName(username string) string {
 	return strings.ToUpper(out)
 }
 
-// ensureOMProfileDir resolves an existing Output Messenger profile directory, or
-// initializes a brand-new Output-compatible profile folder under %APPDATA%\Output Messenger\<PROFILE>\
-// when Output Messenger is not installed on the machine.
-func ensureOMProfileDir(preferred, username string) string {
-	if existing := resolveProfileDir(preferred); existing != "" {
-		if _, err := os.Stat(filepath.Join(existing, "Log", "OMLog.db3")); err == nil {
-			return existing
+func phoenixAppDataDir() string {
+	if appData := os.Getenv("APPDATA"); appData != "" {
+		return appData
+	}
+	if d, err := os.UserConfigDir(); err == nil && d != "" {
+		return d
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return filepath.Join(home, "AppData", "Roaming")
+	}
+	return ""
+}
+
+// ensureOMDBTables creates the standalone OM.db3 tables read and written by store.go.
+func ensureOMDBTables(db *sql.DB) error {
+	stmts := []string{
+		`CREATE TABLE IF NOT EXISTS om_settings (
+			type TEXT PRIMARY KEY,
+			value TEXT
+		)`,
+		`CREATE TABLE IF NOT EXISTS om_user_master (
+			user_id INTEGER PRIMARY KEY AUTOINCREMENT,
+			server_user_id INTEGER UNIQUE,
+			user_key TEXT,
+			display_name TEXT,
+			group_name TEXT,
+			new_group_name TEXT,
+			email TEXT,
+			phone TEXT,
+			personal_message TEXT,
+			api_personal_message TEXT,
+			status TEXT,
+			is_active TEXT DEFAULT '1',
+			is_hidden TEXT DEFAULT '0',
+			pin_message TEXT DEFAULT '',
+			draft_message TEXT DEFAULT '',
+			rank INTEGER DEFAULT 0
+		)`,
+		`CREATE TABLE IF NOT EXISTS om_user_photo (
+			user_id INTEGER,
+			server_user_id INTEGER UNIQUE,
+			photo_key TEXT,
+			photo_format TEXT DEFAULT 'Jpeg'
+		)`,
+		`CREATE TABLE IF NOT EXISTS om_chatroom (
+			chatroom_id INTEGER PRIMARY KEY AUTOINCREMENT,
+			chatroom_name TEXT,
+			chatroom_key TEXT,
+			chatroom_new_name TEXT,
+			chatroom_new_key TEXT,
+			photo_key TEXT DEFAULT '',
+			admin_only_chat TEXT DEFAULT '0',
+			leave_room TEXT DEFAULT '1',
+			chatroom_notification TEXT DEFAULT '1',
+			updated_date TEXT DEFAULT '',
+			is_remote_server TEXT DEFAULT '0',
+			remote_server_id TEXT DEFAULT '0',
+			pin_message TEXT DEFAULT '',
+			is_active TEXT DEFAULT '1'
+		)`,
+		`CREATE TABLE IF NOT EXISTS om_chatroom_user (
+			chatroom_id INTEGER,
+			server_user_id INTEGER,
+			role TEXT DEFAULT 'M',
+			is_active TEXT DEFAULT '1',
+			user_display_name TEXT DEFAULT ''
+		)`,
+	}
+	for _, stmt := range stmts {
+		if _, err := db.Exec(stmt); err != nil {
+			return err
 		}
 	}
+	return nil
+}
 
+func ensureOMDBInitialized(root string) {
+	if strings.TrimSpace(root) == "" {
+		return
+	}
+	omPath := filepath.Join(root, "OM.db3")
+	if db, err := sql.Open("sqlite", omPath+"?_pragma=busy_timeout(3000)"); err == nil {
+		db.SetMaxOpenConns(1)
+		_ = ensureOMDBTables(db)
+		_ = db.Close()
+	}
+}
+
+// ensureOMProfileDir resolves or initializes a standalone Outpost Phoenix profile
+// directory (OM.db3 + Log\OMLog.db3) under %APPDATA%\OutpostPhoenix\Profiles\<USER>.
+func ensureOMProfileDir(preferred, username string) string {
 	root := strings.TrimSpace(preferred)
+	user := strings.TrimSpace(username)
 	if root == "" {
-		appData := os.Getenv("APPDATA")
-		if appData == "" {
-			if d, err := os.UserConfigDir(); err == nil {
-				appData = d
+		if user == "" {
+			if existing := resolveProfileDir(""); existing != "" {
+				if _, err := os.Stat(filepath.Join(existing, "Log", "OMLog.db3")); err == nil {
+					ensureOMDBInitialized(existing)
+					return existing
+				}
 			}
+			return ""
 		}
-		if appData == "" {
-			if home, err := os.UserHomeDir(); err == nil {
-				appData = filepath.Join(home, "AppData", "Roaming")
-			}
-		}
+		appData := phoenixAppDataDir()
 		if appData == "" {
 			return ""
 		}
-		root = filepath.Join(appData, "OutpostPhoenix", "Profiles", sanitizeProfileFolderName(username))
+		root = filepath.Join(appData, "OutpostPhoenix", "Profiles", sanitizeProfileFolderName(user))
 	}
 
 	logDir := filepath.Join(root, "Log")
@@ -88,6 +162,7 @@ func ensureOMProfileDir(preferred, username string) string {
 		_ = ensureOMLogMonthTable(db, "M"+time.Now().Format("200601"))
 		_ = db.Close()
 	}
+	ensureOMDBInitialized(root)
 	return root
 }
 

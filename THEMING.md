@@ -1,6 +1,6 @@
-# Outpost Theming & Custom CSS Guide
+# Outpost Phoenix Theming & Custom CSS Guide
 
-Outpost lets you customize the entire interface using **Custom CSS** or shareable **Theme JSON** presets under **Settings → Account & Advanced**.
+Outpost Phoenix lets you customize the entire interface using **Custom CSS** or shareable **Theme JSON** presets under **Settings → Account & Advanced**.
 
 ---
 

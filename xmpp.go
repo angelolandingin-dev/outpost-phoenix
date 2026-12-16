@@ -209,13 +209,14 @@ type XMPPClient struct {
 	closed  bool
 	closeMu sync.Mutex
 
-	host       string
-	port       int
-	username   string
-	myJID      string
-	selfName   string
-	profileDir string
-	cb         XMPPCallbacks
+	host            string
+	port            int
+	username        string
+	myJID           string
+	selfName        string
+	selfDisplayName string
+	profileDir      string
+	cb              XMPPCallbacks
 
 	serverVersion       string
 	saveLogOnServer     bool
@@ -466,7 +467,7 @@ func DialAndLoginXMPP(creds XMPPCredentials, cb XMPPCallbacks) (*XMPPClient, err
 	}
 	port := creds.Port
 	if port <= 0 {
-		port = 14121
+		port = 15121
 	}
 	user := strings.TrimSpace(creds.Username)
 	if user == "" || creds.Password == "" {
@@ -580,11 +581,7 @@ func (c *XMPPClient) handshake(user, password string) error {
 			continue
 		}
 		if se.Name.Local == "success" {
-			var succ struct {
-				Text string `xml:",chardata"`
-			}
-			_ = dec.DecodeElement(&succ, &se)
-			c.applyLoginSettings(strings.TrimSpace(succ.Text))
+			c.applyLoginSettings(extractSuccessDetail(dec, se))
 			break
 		}
 		if se.Name.Local == "failure" {
@@ -696,6 +693,30 @@ func (c *XMPPClient) RequestReadMessages(rmtype string, ids []string, ackUID int
 	return c.sendRaw(stanza)
 }
 
+func extractSuccessDetail(dec *xml.Decoder, se xml.StartElement) string {
+	var succ struct {
+		Detail string `xml:"Detail,attr"`
+		Text   string `xml:",chardata"`
+	}
+	_ = dec.DecodeElement(&succ, &se)
+	if d := strings.TrimSpace(succ.Detail); d != "" {
+		return d
+	}
+	return strings.TrimSpace(succ.Text)
+}
+
+func unescapeDetailField(s string) string {
+	s = strings.ReplaceAll(s, ">K>", "^")
+	s = strings.ReplaceAll(s, ">P>", "|")
+	return s
+}
+
+func (c *XMPPClient) SelfDisplayName() string {
+	c.roomsMu.Lock()
+	defer c.roomsMu.Unlock()
+	return c.selfDisplayName
+}
+
 // applyLoginSettings parses the SASL success settings string (official
 // frmMain.UserAuthenticated, '^'-separated fields).
 func (c *XMPPClient) applyLoginSettings(details string) {
@@ -709,6 +730,15 @@ func (c *XMPPClient) applyLoginSettings(details string) {
 		}
 		return ""
 	}
+	if dn := strings.TrimSpace(unescapeDetailField(at(4))); dn != "" {
+		c.roomsMu.Lock()
+		c.selfDisplayName = dn
+		if c.selfName == "" || strings.EqualFold(c.selfName, c.username) {
+			c.selfName = dn
+		}
+		c.roomsMu.Unlock()
+		upsertOMDBSetting(c.profileDir, "display_name", dn)
+	}
 	c.displayMobileOnline = at(22) == "1"
 	if v := strings.TrimSpace(at(26)); v != "" {
 		c.serverVersion = v
@@ -719,7 +749,7 @@ func (c *XMPPClient) applyLoginSettings(details string) {
 	if n, err := strconv.ParseInt(strings.TrimSpace(at(37)), 10, 64); err == nil {
 		c.networkID = n
 	}
-	logFileRxLine("LOGINSETTINGS ver=%q saveLog=%v ipRange=%v displayMobile=%v nid=%d fields=%d", c.serverVersion, c.saveLogOnServer, c.ipRangeEnabled, c.displayMobileOnline, c.networkID, len(f))
+	logFileRxLine("LOGINSETTINGS ver=%q display=%q saveLog=%v ipRange=%v displayMobile=%v nid=%d fields=%d", c.serverVersion, c.selfDisplayName, c.saveLogOnServer, c.ipRangeEnabled, c.displayMobileOnline, c.networkID, len(f))
 }
 
 // AboveVersion mirrors official IsLatestServer (strict >, empty current = false).
@@ -3431,40 +3461,6 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 	}
 	logFileRxLine("BS HIT sid=%s hash=%s room=%v offline=%v size=%d socksDstPending=%s", sid, pending.Hash, pending.IsRoom, pending.IsOffline, pending.Size, pending.Hash)
 
-	// Dual-session race: when official Output and Outpost are open on the same
-	// account, both receive the same SI/BS offer but the streamer hands the single
-	// push to whichever connects first. Poll the shared Received Files folder for
-	// the complete file (written by the winning session) for up to 3s; if found,
-	// feed it through the normal copy path via a pipe instead of dialling the
-	// streamer and stalling until the 5-minute deadline.
-	var existingPath string
-	if !pending.IsDownloadProfile && !pending.IsDownloadRoomProfile && pending.Size > 0 && strings.TrimSpace(pending.EncKey) == "" && pending.FileName != "" {
-		dlRootEarly := resolveSharedFilesDir(c.profileDir, "Received Files", "Outpost")
-		deadline := time.Now().Add(3 * time.Second)
-		for existingPath == "" {
-			cands := []string{
-				filepath.Join(dlRootEarly, time.Now().Format("200601"), pending.FileName),
-				filepath.Join(dlRootEarly, pending.FileName),
-			}
-			if gl, err := filepath.Glob(filepath.Join(dlRootEarly, "*", pending.FileName)); err == nil {
-				cands = append(cands, gl...)
-			}
-			for _, cand := range cands {
-				if st, err := os.Stat(cand); err == nil && st.Size() == pending.Size {
-					existingPath = cand
-					break
-				}
-			}
-			if existingPath != "" || time.Now().After(deadline) {
-				break
-			}
-			time.Sleep(250 * time.Millisecond)
-		}
-		if existingPath != "" {
-			logFileRxLine("BS SKIP-EXISTS sid=%s path=%s", sid, existingPath)
-		}
-	}
-
 	// Order streamhosts:
 	// 1. Server relay (non-SSL 14127 first, then OM SSLFileRouter 14122) — avoids 20s stalls on unreachable peer LAN IPs
 	// 2. Peer direct streamhosts (fast 2s timeout, no c.host fallback on peer P2P ports)
@@ -3558,22 +3554,6 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 
 	var sock net.Conn
 	var usedJID string
-	if existingPath != "" {
-		// Feed the already-downloaded shared file through the normal copy path.
-		ef, err := os.Open(existingPath)
-		if err == nil {
-			pipeClient, pipeServer := net.Pipe()
-			go func() {
-				_, _ = io.Copy(pipeServer, ef)
-				_ = ef.Close()
-				_ = pipeServer.Close()
-			}()
-			sock = pipeClient
-			usedJID = "shared-received-files"
-		} else {
-			logFileRxLine("BS SKIP-EXISTS open failed path=%s err=%v (falling back to streamer)", existingPath, err)
-		}
-	}
 	for _, sh := range orderedHosts {
 		if sock != nil {
 			break
@@ -3746,8 +3726,8 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 		return
 	}
 
-	// Save incoming file directly into Output Messenger's shared Received Files\YYYYMM folder
-	dlRoot := resolveSharedFilesDir(c.profileDir, "Received Files", "Outpost")
+	// Save incoming file into Phoenix's Received Files\YYYYMM folder
+	dlRoot := resolveSharedFilesDir(c.profileDir, "Received Files", "Outpost Phoenix")
 	dlDir := filepath.Join(dlRoot, time.Now().Format("200601"))
 	if err := os.MkdirAll(dlDir, 0o755); err != nil {
 		dlDir = dlRoot
@@ -3954,9 +3934,8 @@ func (c *XMPPClient) FetchVCard(targetJID string) (VCardInfo, error) {
 		to += "@a"
 	}
 	id := "vc_get_" + generateHexID(4)
-	// Output Messenger Server requires to='<bareJID>' and <filter xmlns='vcard-temp-filter'> to return profile fields
 	stanza := fmt.Sprintf(
-		`<iq id='%s' type='get' to='%s'><vCard xmlns='vcard-temp'><filter xmlns='vcard-temp-filter'><NICKNAME/><GROUPNAME/><GENDER/><USERNAME/><HOSTNAME/><HOSTIP/><MOBILE_PHONE/><EMAIL/><TITLE/><PHOTO/><PHOTOKEY/></filter></vCard></iq>`,
+		`<iq id='%s' type='get' to='%s'><vCard xmlns='vcard-temp'/></iq>`,
 		xmlEscape(id), xmlEscape(to),
 	)
 	resp, err := c.sendIQAndWait(id, stanza, 10*time.Second)

@@ -200,7 +200,7 @@ func fetchLatestReleaseViaRedirect(info UpdateInfo, includePrereleases bool) (Up
 	info.HasUpdate = shouldOfferRelease(ver, info.CurrentVersion, includePrereleases, false)
 	info.Error = ""
 	if info.HasUpdate && !isNewerVersion(ver, info.CurrentVersion) {
-		info.ReleaseNotes = fmt.Sprintf("You are running prerelease **v%s**. Switching to the stable channel: Outpost **%s** is the latest stable release. Click **Download & Restart** to switch, or **View on GitHub** for full release notes.", info.CurrentVersion, tag)
+		info.ReleaseNotes = fmt.Sprintf("You are running prerelease **v%s**. Switching to the stable channel: Outpost Phoenix **%s** is the latest stable release. Click **Download & Restart** to switch, or **View on GitHub** for full release notes.", info.CurrentVersion, tag)
 	} else if info.HasUpdate {
 		info.ReleaseNotes = fmt.Sprintf("Outpost Phoenix **%s** is available. Click **Download & Restart** to update, or **View on GitHub** for full release notes.", tag)
 	} else {
@@ -377,7 +377,7 @@ func downloadAndApplyUpdate(ctx context.Context, downloadURL string, beforeExit 
 	if err != nil {
 		return err
 	}
-	req.Header.Set("User-Agent", fmt.Sprintf("om-receiver/%s", AppVersion))
+	req.Header.Set("User-Agent", fmt.Sprintf("OutpostPhoenix/%s", AppVersion))
 
 	client := &http.Client{Timeout: 5 * time.Minute}
 	resp, err := client.Do(req)
@@ -459,7 +459,7 @@ func downloadAndApplyUpdate(ctx context.Context, downloadURL string, beforeExit 
 		assetFile := downloadURL[idx+1:]
 		sumsURL := downloadURL[:idx+1] + "SHA256SUMS.txt"
 		if sReq, err := http.NewRequestWithContext(ctx, http.MethodGet, sumsURL, nil); err == nil {
-			sReq.Header.Set("User-Agent", fmt.Sprintf("om-receiver/%s", AppVersion))
+			sReq.Header.Set("User-Agent", fmt.Sprintf("OutpostPhoenix/%s", AppVersion))
 			if sResp, err := client.Do(sReq); err == nil {
 				if sResp.StatusCode == http.StatusOK {
 					if rawSums, err := io.ReadAll(io.LimitReader(sResp.Body, 32*1024)); err == nil {

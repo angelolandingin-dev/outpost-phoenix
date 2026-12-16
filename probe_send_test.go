@@ -37,7 +37,7 @@ func probeLogin(t *testing.T) (*XMPPClient, func()) {
 		Port:     cfg.ServerPort,
 		Username: cfg.Username,
 		Password: cfg.SavedPassword,
-		SelfName: envOr("PROBE_NICK", "Mark Angelo Landingin"),
+		SelfName: envOr("PROBE_NICK", "Alice"),
 	}
 	c, err := DialAndLoginXMPP(creds, XMPPCallbacks{})
 	if err != nil {
@@ -55,7 +55,7 @@ func envOr(k, def string) string {
 }
 
 func TestProbeSendRoomMessage(t *testing.T) {
-	room := envOr("PROBE_ROOM", "a_20261210145541@conference.100.110.197.61")
+	room := envOr("PROBE_ROOM", "a_20261210145541@conference.127.0.0.1")
 	body := envOr("PROBE_BODY", "probe "+time.Now().Format("15:04:05"))
 
 	c, done := probeLogin(t)
@@ -100,7 +100,7 @@ func TestProbeRawStanza(t *testing.T) {
 // server hands back to a room member, so the form that keeps the sender's name
 // can be chosen instead of guessed.
 func TestProbeTypingVariants(t *testing.T) {
-	room := envOr("PROBE_ROOM", "a_20261210145541@conference.100.110.197.61")
+	room := envOr("PROBE_ROOM", "a_20261210145541@conference.127.0.0.1")
 
 	path := filepath.Join(os.Getenv("APPDATA"), "outpost-phoenix", "config.json")
 	raw, err := os.ReadFile(path)
@@ -121,7 +121,7 @@ func TestProbeTypingVariants(t *testing.T) {
 	creds := XMPPCredentials{
 		Host: cfg.ServerHost, Port: cfg.ServerPort,
 		Username: cfg.Username, Password: cfg.SavedPassword,
-		SelfName: envOr("PROBE_NICK", "Mark Angelo Landingin"),
+		SelfName: envOr("PROBE_NICK", "Alice"),
 	}
 	c, err := DialAndLoginXMPP(creds, XMPPCallbacks{
 		OnTyping: func(ev XMPPTypingEvent) {
@@ -181,7 +181,7 @@ func TestProbeTypingVariants(t *testing.T) {
 }
 
 func probeOMLogPath() string {
-	return filepath.Join(os.Getenv("APPDATA"), "Output Messenger", "IHAAA", "Log", "OMLog.db3")
+	return envOr("PROBE_OMLOG", filepath.Join(os.Getenv("APPDATA"), "OutpostPhoenix", "Profiles", "ALICE", "Log", "OMLog.db3"))
 }
 
 // Writes a log row straight into the room table the way Outpost does, without
@@ -237,7 +237,7 @@ func TestProbeCleanLogRows(t *testing.T) {
 // Joins the room and sends nothing. Joining is what makes the server push
 // cmd='112' to the other occupant, so this isolates the effect of that command.
 func TestProbeJoinRoom(t *testing.T) {
-	room := envOr("PROBE_ROOM", "a_20261210145541@conference.100.110.197.61")
+	room := envOr("PROBE_ROOM", "a_20261210145541@conference.127.0.0.1")
 	c, done := probeLogin(t)
 	defer done()
 	if err := c.EnsureJoinedRoom(room); err != nil {
@@ -250,7 +250,7 @@ func TestProbeJoinRoom(t *testing.T) {
 // Sends a room displayed report for a message another member wrote, then reads
 // back what the official client persisted, to learn the readusers format.
 func TestProbeSeenByRoundtrip(t *testing.T) {
-	room := envOr("PROBE_ROOM", "a_20261210145541@conference.100.110.197.61")
+	room := envOr("PROBE_ROOM", "a_20261210145541@conference.127.0.0.1")
 	tbl := envOr("PROBE_TABLE", "M202612")
 	db, err := sql.Open("sqlite", probeOMLogPath()+"?_pragma=busy_timeout(5000)")
 	if err != nil {
