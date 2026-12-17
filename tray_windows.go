@@ -1485,7 +1485,6 @@ func (tm *TrayManager) SetDynamicIcon(windowTitle, theme, accentHex string) {
 		}
 		if hSm != 0 {
 			procSendMessageW.Call(hwnd, wmSetIcon, iconSmall, hSm)
-			procSendMessageW.Call(hwnd, wmSetIcon, iconSmall2, hSm)
 			procSetClassLongPtrW.Call(hwnd, ^uintptr(33), hSm) // GCLP_HICONSM = -34
 		}
 		procSetWindowPos.Call(hwnd, 0, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoZOrder|swpNoActivate|swpFrameChanged)
