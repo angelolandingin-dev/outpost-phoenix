@@ -9688,7 +9688,13 @@
       const sub = rowEl.querySelector(".msg-status-sub");
       if (sub) {
         const seenRaw = normalizeSeenDate(msg.seenDate) || normalizeSeenDate(msg.messageReadDate);
-        if (seenRaw) {
+        const readers = String(msg.readUsers || "").split(",").map((s) => s.trim()).filter(Boolean);
+        if (msg.isChatroom && readers.length) {
+          const readLabel = `Seen by ${readers.slice(0, 3).map((n) => n.split(" ")[0]).join(", ")}${readers.length > 3 ? ` +${readers.length - 3}` : ""}`;
+          sub.className = "msg-status-sub seen";
+          sub.title = `Seen by ${readers.join(", ")}`;
+          sub.innerHTML = `<span class="st-pill-dot"></span><span>${esc(readLabel)}</span>`;
+        } else if (seenRaw) {
           const timePart = seenRaw.includes(" ") ? seenRaw.split(" ").pop() : seenRaw;
           const seenLabel = /^00:00(:00)?$/.test(timePart.trim()) ? "Seen" : `Seen ${formatClock(timePart) || seenRaw}`;
           let peerMiniAv = `<span class="st-pill-dot"></span>`;

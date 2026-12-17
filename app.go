@@ -1824,13 +1824,49 @@ func (a *App) handleXMPPReadSync(ev XMPPReadSyncEvent) {
 		return s
 	}
 	applyRoom := func(entries []XMPPReadEntry) {
+		type roomReaderUpdate struct{ table, msgID, readUsers string }
+		var readerUpdates []roomReaderUpdate
+		var receipts []map[string]any
+		a.mu.Lock()
 		for _, e := range entries {
 			f := e.Fields
-			if len(f) < 2 || fieldAt(f, 0) == "RE" {
+			if len(f) < 2 {
+				continue
+			}
+			code := strings.ToUpper(fieldAt(f, 0))
+			if code == "RE" {
 				continue
 			}
 			msgID := fieldAt(f, 1)
 			if msgID == "" {
+				continue
+			}
+			if code == "R" {
+				reader := fieldAt(f, 6)
+				if reader == "" {
+					reader = uidName(fieldAt(f, 3))
+				}
+				reader = strings.TrimSpace(reader)
+				if reader == "" || strings.Contains(reader, "@") {
+					continue
+				}
+				for i := range a.messages {
+					if !strings.EqualFold(strings.TrimSpace(a.messages[i].MessageID), msgID) {
+						continue
+					}
+					next := mergeReadUsersList(a.messages[i].ReadUsers, reader)
+					if next == a.messages[i].ReadUsers {
+						break
+					}
+					a.messages[i].ReadUsers = next
+					tbl := fieldAt(f, 5)
+					if tbl == "" {
+						tbl = a.messages[i].Table
+					}
+					readerUpdates = append(readerUpdates, roomReaderUpdate{tbl, msgID, next})
+					receipts = append(receipts, map[string]any{"messageId": msgID, "readUsers": next})
+					break
+				}
 				continue
 			}
 			name := fieldAt(f, 6)
@@ -1838,6 +1874,15 @@ func (a *App) handleXMPPReadSync(ev XMPPReadSyncEvent) {
 				name = uidName(fieldAt(f, 3))
 			}
 			go updateOMLogAck(profDir, username, fieldAt(f, 5), msgID, name)
+		}
+		a.mu.Unlock()
+		for _, u := range readerUpdates {
+			go updateOMLogReceipt(profDir, username, u.table, u.msgID, false, false, "", u.readUsers)
+		}
+		if a.ctx != nil {
+			for _, ev := range receipts {
+				runtime.EventsEmit(a.ctx, "om:receipt", ev)
+			}
 		}
 	}
 	applyAck := func(entries []XMPPReadEntry) {
@@ -3414,22 +3459,6 @@ func (a *App) handleXMPPReceipt(ev XMPPReceiptEvent) {
 		return
 	}
 	logFileRxLine("RECEIPT-APP id=%s from=%s reader=%q disp=%v deliv=%v srvdeliv=%v", evID, ev.FromJID, ev.ReaderName, ev.Displayed, ev.Delivered, ev.ServerDelivered)
-	if ev.Displayed {
-		if reader := strings.TrimSpace(ev.ReaderName); reader != "" && !strings.Contains(reader, "@") {
-			a.mu.RLock()
-			if a.meta != nil {
-				if _, resolved := resolveRoomSender(a.meta, reader); resolved != "" {
-					reader = resolved
-				}
-			}
-			selfName := strings.TrimSpace(a.status.SelfName)
-			profDirSeen := a.profileDir
-			a.mu.RUnlock()
-			if !strings.Contains(reader, "@") && !strings.EqualFold(reader, selfName) {
-				recordRoomSeen(profDirSeen, ev.FromJID, evID, reader)
-			}
-		}
-	}
 	readUsersVal := ""
 	matched := false
 	a.mu.Lock()
@@ -3451,38 +3480,18 @@ func (a *App) handleXMPPReceipt(ev XMPPReceiptEvent) {
 							reader = resolved
 						}
 					}
-					if strings.Contains(reader, "@") {
-						reader = ""
+					if !strings.Contains(reader, "@") && !strings.EqualFold(reader, strings.TrimSpace(a.status.SelfName)) {
+						a.messages[i].ReadUsers = mergeReadUsersList(a.messages[i].ReadUsers, reader)
+						readUsersVal = a.messages[i].ReadUsers
 					}
-					if strings.EqualFold(reader, strings.TrimSpace(a.status.SelfName)) {
-						break
-					}
-					existing := strings.Split(a.messages[i].ReadUsers, ",")
-					hasReader := false
-					var clean []string
-					for _, p := range existing {
-						p = strings.TrimSpace(p)
-						if p == "" {
-							continue
-						}
-						clean = append(clean, p)
-						if strings.EqualFold(p, reader) {
-							hasReader = true
-						}
-					}
-					if !hasReader && reader != "" {
-						clean = append(clean, reader)
-						a.messages[i].ReadUsers = strings.Join(clean, ", ")
-					}
-					readUsersVal = a.messages[i].ReadUsers
 				}
 			}
 			profDir := a.profileDir
 			username := a.auth.Username
 			tbl := a.messages[i].Table
 			seen := a.messages[i].SeenDate
-			// Reader lists live in outpost_seen.db3, not the official OMLog.
-			go updateOMLogReceipt(profDir, username, tbl, a.messages[i].MessageID, ev.Delivered, ev.ServerDelivered, seen, "")
+			// Persist the authoritative seen-by list in OMLog's readusers column.
+			go updateOMLogReceipt(profDir, username, tbl, a.messages[i].MessageID, ev.Delivered, ev.ServerDelivered, seen, readUsersVal)
 			break
 		}
 	}
@@ -4862,6 +4871,10 @@ func mergeMessageMetadata(cur *Message, incoming Message) bool {
 	}
 	if incoming.IsStarred && !cur.IsStarred {
 		cur.IsStarred = true
+		updated = true
+	}
+	if merged := mergeReadUsersList(cur.ReadUsers, incoming.ReadUsers); merged != cur.ReadUsers {
+		cur.ReadUsers = merged
 		updated = true
 	}
 	return updated

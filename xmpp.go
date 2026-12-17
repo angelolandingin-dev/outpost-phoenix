@@ -1113,6 +1113,7 @@ type rawMessage struct {
 	SyncDate       string             `xml:"syncdate,attr"`
 	Mode           string             `xml:"mode,attr"`
 	SessionID      string             `xml:"sessionid,attr"`
+	ReadUsersAttr  string             `xml:"readusers,attr"`
 	VM             string             `xml:"vm,attr"`
 	Ack            string             `xml:"ack,attr"`
 	RMType         string             `xml:"rmtype,attr"`
@@ -2291,6 +2292,7 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 		IsServerDelivered: isOutgoing,
 		RemoteServerID:    rsidVal,
 		VotedUsers:        strings.TrimSpace(rm.VM),
+		ReadUsers:         strings.TrimSpace(rm.ReadUsersAttr),
 		IsUnread:          !isOutgoing && !isRoom && !isBacklog,
 	}
 	if isOutgoing {
