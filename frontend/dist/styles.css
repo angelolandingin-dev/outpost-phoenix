@@ -4211,7 +4211,7 @@ html[data-style="thread"] .msg-group:hover {
 }
 
 .brand-mark .logo-ring, .login-logo .logo-ring {
-  stroke: var(--accent);
+  fill: var(--accent);
 }
 
 .brand-mark .logo-dot, .login-logo .logo-dot {
