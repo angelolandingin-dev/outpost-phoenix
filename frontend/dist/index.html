@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme="obsidian" data-density="comfortable" data-style="bubbles">
+<html lang="en" data-theme="ember" data-density="comfortable" data-style="bubbles">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -46,7 +46,7 @@
 
         <label class="field">
           <span>Server Host</span>
-          <input type="text" id="loginHost" value="127.0.0.1" placeholder="127.0.0.1" required />
+          <input type="text" id="loginHost" value="127.0.0.1" placeholder="127.0.0.1 or host:port" required />
         </label>
 
         <label class="field">
@@ -73,7 +73,7 @@
         </button>
 
         <div class="login-foot">
-          <span>Standalone XMPP · Direct connection · Local history preserved</span>
+          <span>Direct connection · Local history preserved</span>
         </div>
       </form>
     </div>
@@ -305,7 +305,7 @@
           <textarea id="composerInput" rows="1" placeholder="Write a message…"></textarea>
 
           <div class="composer-right">
-            <button class="ack-toggle-pill" id="ackToggleBtn" title="Require acknowledgement on next message">
+            <button class="ack-toggle-pill" id="ackToggleBtn" title="Request read confirmation (recipient clicks to confirm)" aria-label="Request read confirmation">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
               <span>Ack</span>
             </button>
@@ -477,6 +477,7 @@
             <div class="setting-section">
               <div class="section-label">Dark Themes</div>
               <div class="theme-grid" id="themePicker">
+                <button class="theme-card" data-theme-val="ember"><span class="swatch-preview swatch-ember"></span><span>Ember</span></button>
                 <button class="theme-card" data-theme-val="obsidian"><span class="swatch-preview swatch-obsidian"></span><span>Obsidian</span></button>
                 <button class="theme-card" data-theme-val="midnight"><span class="swatch-preview swatch-midnight"></span><span>Midnight</span></button>
                 <button class="theme-card" data-theme-val="warm"><span class="swatch-preview swatch-warm"></span><span>Warm Slate</span></button>
@@ -493,6 +494,7 @@
             <div class="setting-section">
               <div class="section-label">Light Themes</div>
               <div class="theme-grid" id="themePickerLight">
+                <button class="theme-card" data-theme-val="porcelain"><span class="swatch-preview swatch-porcelain"></span><span>Porcelain</span></button>
                 <button class="theme-card" data-theme-val="light"><span class="swatch-preview swatch-light"></span><span>Daylight</span></button>
                 <button class="theme-card" data-theme-val="latte"><span class="swatch-preview swatch-latte"></span><span>Latte</span></button>
                 <button class="theme-card" data-theme-val="solarized"><span class="swatch-preview swatch-solarized"></span><span>Solarized</span></button>
@@ -504,6 +506,7 @@
               <div class="section-label">Accent Color</div>
               <div class="accent-row">
                 <div class="accent-swatches" id="accentSwatches">
+                  <button class="accent-dot" data-color="#e06738" style="background:#e06738" title="Ember"></button>
                   <button class="accent-dot" data-color="#638cff" style="background:#638cff" title="Cobalt"></button>
                   <button class="accent-dot" data-color="#38bdf8" style="background:#38bdf8" title="Sky"></button>
                   <button class="accent-dot" data-color="#06b6d4" style="background:#06b6d4" title="Cyan"></button>
@@ -518,7 +521,7 @@
                   <button class="accent-dot" data-color="#94a3b8" style="background:#94a3b8" title="Slate"></button>
                 </div>
                 <label class="custom-color-wrap" title="Pick custom accent color">
-                  <span id="accentHexLabel">#638cff</span>
+                  <span id="accentHexLabel">#e06738</span>
                   <input type="color" id="accentInput" />
                 </label>
               </div>
@@ -977,9 +980,12 @@
                 <div class="shortcut-row"><span>Jump to date in current chat</span><kbd>Ctrl + G</kbd></div>
                 <div class="shortcut-row"><span>Cycle recent tabs</span><kbd>Ctrl + Tab</kbd></div>
                 <div class="shortcut-row"><span>Previous / Next conversation</span><kbd>Alt + ↑ / ↓</kbd></div>
+                <div class="shortcut-row"><span>Jump to next unread conversation</span><kbd>Alt + U</kbd></div>
+                <div class="shortcut-row"><span>Edit your last sent message</span><kbd>↑ (empty input)</kbd></div>
                 <div class="shortcut-row"><span>Paste screenshot or file anywhere</span><kbd>Ctrl + V</kbd></div>
+                <div class="shortcut-row"><span>Reset UI zoom to 100%</span><kbd>Ctrl + 0</kbd></div>
                 <div class="shortcut-row"><span>Insert line break</span><kbd>Shift + Enter</kbd></div>
-                <div class="shortcut-row"><span>Close modals &amp; popovers</span><kbd>Esc</kbd></div>
+                <div class="shortcut-row"><span>Close top modal or popover</span><kbd>Esc</kbd></div>
               </div>
             </div>
           </div>
@@ -1025,7 +1031,7 @@
               <div class="setting-row">
                 <div>
                   <div class="setting-title" id="settingsAccountTitle">Not signed in</div>
-                  <div class="setting-desc" id="settingsAccountSub">Standalone XMPP session</div>
+                  <div class="setting-desc" id="settingsAccountSub">Direct server session</div>
                 </div>
                 <div class="inline-actions">
                   <button class="btn-ghost" id="settingsReportBugBtn">Report a Bug</button>
@@ -1055,8 +1061,8 @@
               <div class="inline-actions">
                 <button class="btn-ghost" id="insertCssTemplateBtn">Insert CSS Template</button>
                 <button class="btn-ghost" id="openCssGuideBtn">CSS Guide</button>
-                <button class="btn-ghost" id="exportThemeBtn">Copy Theme JSON</button>
-                <button class="btn-ghost" id="importThemeBtn">Import Theme JSON</button>
+                <button class="btn-ghost" id="exportThemeBtn">Export Theme</button>
+                <button class="btn-ghost" id="importThemeBtn">Import Theme</button>
                 <button class="btn-ghost" id="resetThemeBtn">Reset Appearance</button>
               </div>
             </div>

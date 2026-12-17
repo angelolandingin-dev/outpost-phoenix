@@ -16,6 +16,7 @@
     smile: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>`,
     megaphone: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 11 18-5v12L3 13v-2z"/><path d="M11.6 16.8a3 3 0 1 1-5.8-1.6"/></svg>`,
     mail: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>`,
+    more: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="12" r="1.4" fill="currentColor"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/><circle cx="19" cy="12" r="1.4" fill="currentColor"/></svg>`,
   };
 
   const AVATAR_PALETTE = [
@@ -753,20 +754,21 @@
     $("attachQueue").innerHTML = list
       .map(
         (att, idx) => `
-          <div class="attach-chip" data-att-idx="${idx}">
+          <div class="attach-chip${att.uploading ? " is-uploading" : ""}" data-att-idx="${idx}">
             <div class="attach-chip-thumb">
               ${att.thumbUrl ? `<img src="${att.thumbUrl}" alt="" />` : ICONS.file}
               ${
-                isImagePath(att.path || att.name)
+                !att.uploading && isImagePath(att.path || att.name)
                   ? `<button type="button" class="attach-chip-edit" data-att-edit="${idx}" title="Edit image"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button>`
                   : ""
               }
             </div>
             <div class="attach-chip-info">
               <span class="attach-chip-name" title="${esc(att.name)}">${esc(att.name)}</span>
-              <span class="attach-chip-sub">${esc(att.sub || "Ready")}</span>
+              <span class="attach-chip-sub">${esc(att.uploading ? "Uploading…" : (att.sub || "Ready"))}</span>
+              ${att.uploading ? `<div class="attach-chip-progress" role="progressbar" aria-label="Uploading ${esc(att.name)}"><div class="attach-chip-progress-bar"></div></div>` : ""}
             </div>
-            <button type="button" class="attach-chip-rm" data-att-rm="${idx}" title="Remove">✕</button>
+            ${att.uploading ? "" : `<button type="button" class="attach-chip-rm" data-att-rm="${idx}" title="Remove">✕</button>`}
           </div>`
       )
       .join("");
@@ -2338,7 +2340,7 @@
     if (!palette || !state.draftConfig) return;
     const { bgColor, accent, isLight } = computeWallpaperThemeColors(palette, satPct, brightPct);
     const curTheme = String(state.draftConfig.theme || "obsidian").toLowerCase();
-    const curIsLight = ["light", "latte", "solarized", "sakura"].includes(curTheme);
+    const curIsLight = ["porcelain", "light", "latte", "solarized", "sakura"].includes(curTheme);
     if (isLight && !curIsLight) {
       state.draftConfig.theme = "light";
     } else if (!isLight && curIsLight) {
@@ -2405,7 +2407,7 @@
   function computeWallpaperTint(cfg) {
     const dim = Math.max(0, Math.min(90, Number(cfg.wallpaperDim ?? 55))) / 100;
     const customBg = String(cfg.bgColor || "").trim();
-    let isLight = ["light", "latte", "solarized", "sakura"].includes(cfg.theme);
+    let isLight = ["porcelain", "light", "latte", "solarized", "sakura"].includes(cfg.theme);
     if (/^#[0-9a-f]{6}$/i.test(customBg)) {
       const lum = 0.299 * parseInt(customBg.slice(1, 3), 16) + 0.587 * parseInt(customBg.slice(3, 5), 16) + 0.114 * parseInt(customBg.slice(5, 7), 16);
       isLight = lum >= 138;
@@ -2950,7 +2952,16 @@
 
     const errBanner = $("errorBanner");
     if (s.error && !s.connected) {
-      errBanner.textContent = s.error;
+      const friendlyErr = typeof formatLoginError === "function" ? formatLoginError(s.error) : s.error;
+      errBanner.innerHTML = `<span class="error-banner-text">${esc(friendlyErr)}</span><button type="button" class="error-reconnect-btn" id="errorReconnectBtn">Reconnect</button>`;
+      const rBtn = $("errorReconnectBtn");
+      if (rBtn) {
+        rBtn.onclick = () => {
+          rBtn.disabled = true;
+          rBtn.textContent = "Reconnecting…";
+          api()?.TriggerReconnect?.();
+        };
+      }
       errBanner.classList.remove("hidden");
     } else {
       errBanner.classList.add("hidden");
@@ -3087,7 +3098,7 @@
         $("convoList").innerHTML = `<div class="sidebar-empty">${
           q
             ? `No starred messages match "${esc(state.search)}"`
-            : "No starred messages yet — hover any message and click ★ to save it here."
+            : "No starred messages yet — click ⋯ (or right-click) on any message and choose Star Message."
         }</div>`;
         return;
       }
@@ -4251,6 +4262,7 @@
               ${!displayText && !(m.fileDescription && m.fileDescription.trim()) && m.filePath
                 ? `<button class="mini-action" data-copy-file="${esc(m.filePath)}" data-copy-fallback="${esc(m.fileName || "")}" title="Copy file">${ICONS.copy}</button>`
                 : `<button class="mini-action" data-copy="${esc(displayText || (m.fileDescription || "").replace(/&lt;/g, "<").replace(/&gt;/g, ">") || text || m.fileName)}" title="Copy text">${ICONS.copy}</button>`}
+              <button class="mini-action" data-more-key="${esc(freshKey)}" title="More actions" aria-label="More message actions">${ICONS.more}</button>
             </div>`}
           </div>
           ${isDeleted ? "" : reactionsHtml}
@@ -6068,13 +6080,21 @@
   }
 
   // ================= UNIFIED CONTEXT MENU =================
-  function closeContextMenu() {
-    $("contextMenu").classList.add("hidden");
+  let ctxReturnFocusEl = null;
+
+  function closeContextMenu(restoreFocus = false) {
+    const menu = $("contextMenu");
+    menu.classList.add("hidden");
+    if (restoreFocus && ctxReturnFocusEl && typeof ctxReturnFocusEl.focus === "function") {
+      try { ctxReturnFocusEl.focus(); } catch (_) {}
+    }
+    ctxReturnFocusEl = null;
   }
 
-  function showContextMenu(x, y, items, reactStripMsgKey = "") {
+  function showContextMenu(x, y, items, reactStripMsgKey = "", triggerEl = null) {
     closeReactPicker();
     closeEmojiPanel();
+    ctxReturnFocusEl = triggerEl || document.activeElement;
     const menu = $("contextMenu");
     let html = "";
     if (reactStripMsgKey) {
@@ -6086,11 +6106,12 @@
     html += items
       .map((it, idx) => {
         if (it.sep) return `<div class="ctx-sep"></div>`;
-        return `<button class="ctx-item ${it.danger ? "danger" : ""}" data-ctx-idx="${idx}"><span>${esc(it.label)}</span></button>`;
+        return `<button class="ctx-item ${it.danger ? "danger" : ""}" role="menuitem" data-ctx-idx="${idx}"><span>${esc(it.label)}</span></button>`;
       })
       .join("");
     menu.innerHTML = html;
     menu._ctxItems = items;
+    menu.setAttribute("role", "menu");
     menu.classList.remove("hidden");
 
     const mw = menu.offsetWidth || 215;
@@ -6099,6 +6120,66 @@
     const top = Math.max(8, Math.min(window.innerHeight - mh - 8, y));
     menu.style.left = `${left}px`;
     menu.style.top = `${top}px`;
+
+    const firstItem = menu.querySelector(".ctx-item");
+    if (firstItem) firstItem.focus();
+  }
+
+  function openMessageContextMenu(msgEl, x, y, includeDevItems = false, triggerEl = null) {
+    if (!msgEl) return;
+    const key = msgEl.dataset.msgKey;
+    const msgId = msgEl.dataset.msgId || "";
+    const m = (msgId ? state.messages.find((x) => x.messageId === msgId) : null) ||
+      state.messages.find((x) => `${x.table}:${x.logId}` === key);
+    if (!m) return;
+    if (isDeletedMessage(m)) {
+      const items = [
+        { label: "Copy Timestamp", action: () => { navigator.clipboard?.writeText(`${m.date} ${m.time}`); showToast("Timestamp copied", "success", 1200); } },
+        ...(includeDevItems && m.messageId ? [{ label: "Copy Message ID", action: () => { navigator.clipboard?.writeText(m.messageId); showToast("Message ID copied", "success", 1200); } }] : []),
+      ];
+      showContextMenu(x, y, items, "", triggerEl);
+      return;
+    }
+    const text = cleanBody(m);
+    const curConvo = getActiveConversationObj();
+    const activePin = curConvo ? parsePinMessage(curConvo.pinMessage) : null;
+    const isCurrentlyPinned = Boolean(activePin && m.messageId && activePin.msgId === m.messageId);
+    const items = [
+      ...(m.messageId ? [{ label: "Add Custom Emote…", action: () => openEmojiPanel("react", msgEl, key) }] : []),
+      ...(!m.isOutgoing && !m.isAcknowledged && m.messageId ? [{ label: "Acknowledge Message", action: () => acknowledgeMessageByKey(key) }] : []),
+      ...(m.isOutgoing && !m.isAcknowledged && !m.isAcknowledgement && !m.isFile && m.messageId ? [{ label: "Request Confirmation", action: () => acknowledgeMessageByKey(key) }] : []),
+      { label: "Quote Reply", action: () => setReplyTarget(m) },
+      { label: "Forward Message…", action: () => openForwardModal(m) },
+      ...(m.messageId
+        ? [{ label: isCurrentlyPinned ? "Unpin Message" : "Pin Message", action: () => pinOrUnpinMessage(m, isCurrentlyPinned) }]
+        : []),
+      { label: "Copy Text", action: () => { navigator.clipboard?.writeText(text || m.fileName || ""); showToast("Copied", "success", 1200); } },
+      { label: m.isStarred ? "Unstar Message" : "Star Message", action: async () => {
+        const keys = await api().ToggleStar(m.table, m.logId);
+        state.config.starredKeys = keys;
+        m.isStarred = new Set(keys).has(key);
+        renderSidebar(); renderTimeline(false);
+      }},
+    ];
+    if (m.filePath) {
+      items.push({ sep: true });
+      items.push({ label: "Copy File", action: () => api()?.CopyFileToClipboard(m.filePath).then(() => showToast("File copied to clipboard", "success", 1500)).catch((err) => showToast(String(err), "error", 2800)) });
+      items.push({ label: "Open File", action: () => api()?.OpenFile(m.filePath).catch((err) => showToast(String(err), "error")) });
+      items.push({ label: "Show in Folder", action: () => api()?.OpenFileLocation(m.filePath).catch((err) => showToast(String(err), "error")) });
+    }
+    items.push({ sep: true });
+    items.push({ label: "Copy Timestamp", action: () => { navigator.clipboard?.writeText(`${m.date} ${m.time}`); showToast("Timestamp copied", "success", 1200); } });
+    if (includeDevItems && m.messageId) {
+      items.push({ label: "Copy Message ID", action: () => { navigator.clipboard?.writeText(m.messageId); showToast("Message ID copied", "success", 1200); } });
+    }
+    if (m.isOutgoing && m.messageId) {
+      items.push({ sep: true });
+      if (!m.isFile && !m.filePath && !m.isBuzz && !m.isVoiceCall) {
+        items.push({ label: "Edit Message", action: () => setEditTarget(m) });
+      }
+      items.push({ label: "Delete Message", danger: true, action: () => deleteMessageByKey(key) });
+    }
+    showContextMenu(x, y, items, m.messageId ? key : "", triggerEl);
   }
 
   // ================= SETTINGS & UPDATES =================
@@ -6154,7 +6235,7 @@
       $("wallpaperMatchBrightRange").disabled = !hasWp;
     }
     if ($("wallpaperMatchBrightVal")) $("wallpaperMatchBrightVal").textContent = wpBright + "%";
-    const activeWpMode = ["light", "latte", "solarized", "sakura"].includes(String(cfg.theme || "").toLowerCase()) ? "light" : "dark";
+    const activeWpMode = ["porcelain", "light", "latte", "solarized", "sakura"].includes(String(cfg.theme || "").toLowerCase()) ? "light" : "dark";
     document.querySelectorAll("#wallpaperMatchModePicker button").forEach((b) => {
       b.disabled = !hasWp;
       b.classList.toggle("active", hasWp && b.dataset.wpMatch === activeWpMode);
@@ -6427,6 +6508,23 @@
     if (revert) applyAppearance(state.config);
     state.draftConfig = null;
     $("settingsBackdrop").classList.add("hidden");
+  }
+
+  let settingsCloseConfirming = false;
+  async function requestCloseSettings(forceDiscard = false) {
+    if (!forceDiscard && hasUnsavedSettings()) {
+      if (settingsCloseConfirming) return;
+      settingsCloseConfirming = true;
+      const ok = await showConfirmDialog({
+        title: "Discard unsaved changes?",
+        message: "You have unsaved changes in Settings. Closing now will revert them.",
+        confirmLabel: "Discard",
+        danger: true,
+      });
+      settingsCloseConfirming = false;
+      if (!ok) return;
+    }
+    closeSettings(true);
   }
 
   async function showUpdateModal(forceCheck = false) {
@@ -7158,10 +7256,10 @@
     };
     if ($("reportBugBtn")) $("reportBugBtn").onclick = openBugReport;
     if ($("settingsReportBugBtn")) $("settingsReportBugBtn").onclick = openBugReport;
-    $("closeSettingsBtn").onclick = () => closeSettings(true);
+    $("closeSettingsBtn").onclick = () => requestCloseSettings(false);
     $("cancelSettingsBtn").onclick = () => closeSettings(true);
     $("settingsBackdrop").onclick = (e) => {
-      if (e.target === $("settingsBackdrop")) closeSettings(true);
+      if (e.target === $("settingsBackdrop")) requestCloseSettings(false);
     };
 
     $("versionBtn").onclick = () => showUpdateModal(true);
@@ -7432,6 +7530,17 @@
         return;
       }
 
+      const moreBtn = e.target.closest("[data-more-key]");
+      if (moreBtn) {
+        e.stopPropagation();
+        const msgEl = moreBtn.closest(".msg-group[data-msg-key]");
+        if (msgEl) {
+          const rect = moreBtn.getBoundingClientRect();
+          openMessageContextMenu(msgEl, rect.left, rect.bottom + 4, Boolean(e.shiftKey), moreBtn);
+        }
+        return;
+      }
+
       const ackBtn = e.target.closest("[data-ack-key]");
       if (ackBtn) {
         ackBtn.disabled = true;
@@ -7648,15 +7757,20 @@
             try { await att.savePromise; } catch (_) {}
           }
           if (!att.path) continue;
+          att.uploading = true;
+          renderAttachQueue();
           if (total > 1) {
             showToast(`Sending ${i + 1}/${total}: ${att.name}…`, "", 2000);
           }
           const caption = i === queue.length - 1 ? text : "";
           const ok = await executeSend("file", caption, att.path);
+          att.uploading = false;
           if (ok) {
             if (caption) captionSent = true;
             revokeAttachmentThumb(att);
             state.pendingAttaches = state.pendingAttaches.filter((x) => x !== att && x.path !== att.path);
+            renderAttachQueue();
+          } else {
             renderAttachQueue();
           }
         }
@@ -8059,6 +8173,31 @@
       }
     };
 
+    $("contextMenu").onkeydown = (e) => {
+      const menu = $("contextMenu");
+      if (menu.classList.contains("hidden")) return;
+      const focusables = Array.from(menu.querySelectorAll("button.ctx-item, .ctx-react-strip button"));
+      if (!focusables.length) return;
+      const curIdx = focusables.indexOf(document.activeElement);
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        focusables[(curIdx + 1) % focusables.length].focus();
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        focusables[(curIdx - 1 + focusables.length) % focusables.length].focus();
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        focusables[0].focus();
+      } else if (e.key === "End") {
+        e.preventDefault();
+        focusables[focusables.length - 1].focus();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        closeContextMenu(true);
+      }
+    };
+
     $("contextMenu").onclick = (e) => {
       e.stopPropagation();
       const rx = e.target.closest("[data-ctx-react]");
@@ -8111,59 +8250,7 @@
       const msgEl = e.target.closest(".msg-group[data-msg-key]");
       if (msgEl) {
         e.preventDefault();
-        const key = msgEl.dataset.msgKey;
-        const msgId = msgEl.dataset.msgId || "";
-        const m = (msgId ? state.messages.find((x) => x.messageId === msgId) : null) ||
-          state.messages.find((x) => `${x.table}:${x.logId}` === key);
-        if (!m) return;
-        if (isDeletedMessage(m)) {
-          const items = [
-            { label: "Copy Timestamp", action: () => { navigator.clipboard?.writeText(`${m.date} ${m.time}`); showToast("Timestamp copied", "success", 1200); } },
-            ...(m.messageId ? [{ label: "Copy Message ID", action: () => { navigator.clipboard?.writeText(m.messageId); showToast("Message ID copied", "success", 1200); } }] : []),
-          ];
-          showContextMenu(e.clientX, e.clientY, items, "");
-          return;
-        }
-        const text = cleanBody(m);
-        const curConvo = getActiveConversationObj();
-        const activePin = curConvo ? parsePinMessage(curConvo.pinMessage) : null;
-        const isCurrentlyPinned = Boolean(activePin && m.messageId && activePin.msgId === m.messageId);
-        const items = [
-          ...(m.messageId ? [{ label: "Add Custom Emote…", action: () => openEmojiPanel("react", msgEl, key) }] : []),
-          ...(!m.isOutgoing && !m.isAcknowledged && m.messageId ? [{ label: "Acknowledge Message", action: () => acknowledgeMessageByKey(key) }] : []),
-          ...(m.isOutgoing && !m.isAcknowledged && !m.isAcknowledgement && !m.isFile && m.messageId ? [{ label: "Request Acknowledgement", action: () => acknowledgeMessageByKey(key) }] : []),
-          { label: "Quote Reply", action: () => setReplyTarget(m) },
-          { label: "Forward Message…", action: () => openForwardModal(m) },
-          ...(m.messageId
-            ? [{ label: isCurrentlyPinned ? "Unpin Message" : "Pin Message", action: () => pinOrUnpinMessage(m, isCurrentlyPinned) }]
-            : []),
-          { label: "Copy Text", action: () => { navigator.clipboard?.writeText(text || m.fileName || ""); showToast("Copied", "success", 1200); } },
-          { label: m.isStarred ? "Unstar Message" : "Star Message", action: async () => {
-            const keys = await api().ToggleStar(m.table, m.logId);
-            state.config.starredKeys = keys;
-            m.isStarred = new Set(keys).has(key);
-            renderSidebar(); renderTimeline(false);
-          }},
-        ];
-        if (m.filePath) {
-          items.push({ sep: true });
-          items.push({ label: "Copy File", action: () => api()?.CopyFileToClipboard(m.filePath).then(() => showToast("File copied to clipboard", "success", 1500)).catch((err) => showToast(String(err), "error", 2800)) });
-          items.push({ label: "Open File", action: () => api()?.OpenFile(m.filePath).catch((err) => showToast(String(err), "error")) });
-          items.push({ label: "Show in Folder", action: () => api()?.OpenFileLocation(m.filePath).catch((err) => showToast(String(err), "error")) });
-        }
-        items.push({ sep: true });
-        items.push({ label: "Copy Timestamp", action: () => { navigator.clipboard?.writeText(`${m.date} ${m.time}`); showToast("Timestamp copied", "success", 1200); } });
-        if (m.messageId) {
-          items.push({ label: "Copy Message ID", action: () => { navigator.clipboard?.writeText(m.messageId); showToast("Message ID copied", "success", 1200); } });
-        }
-        if (m.isOutgoing && m.messageId) {
-          items.push({ sep: true });
-          if (!m.isFile && !m.filePath && !m.isBuzz && !m.isVoiceCall) {
-            items.push({ label: "Edit Message", action: () => setEditTarget(m) });
-          }
-          items.push({ label: "Delete Message", danger: true, action: () => deleteMessageByKey(key) });
-        }
-        showContextMenu(e.clientX, e.clientY, items, m.messageId ? key : "");
+        openMessageContextMenu(msgEl, e.clientX, e.clientY, Boolean(e.shiftKey), null);
         return;
       }
 
@@ -8354,6 +8441,16 @@
             : (idx + 1) % recentKeys.length;
         }
         selectConversation(recentKeys[nextIdx]);
+      } else if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "u") {
+        if (!state.auth.authenticated) return;
+        e.preventDefault();
+        const unreadConvos = buildConversations().filter((c) => (state.unreadByConvo.get(c.key) || 0) > 0);
+        if (!unreadConvos.length) {
+          showToast("No unread conversations", "", 1500);
+          return;
+        }
+        const curIdx = unreadConvos.findIndex((c) => c.key === state.activeConvo);
+        selectConversation(unreadConvos[(curIdx + 1) % unreadConvos.length].key);
       } else if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
         if (!state.auth.authenticated) return;
         const convos = buildConversations();
@@ -8365,24 +8462,26 @@
           : (idx - 1 + convos.length) % convos.length;
         selectConversation(convos[nextIdx].key);
       } else if (e.key === "Escape") {
-        closeContextMenu();
-        closeReactPicker();
-        closeEmojiPanel();
-        $("presetPopover").classList.add("hidden");
-        $("statusPopover").classList.add("hidden");
-        if (!$("chatSearchBar").classList.contains("hidden")) closeChatSearch();
-        if (!$("paletteBackdrop").classList.contains("hidden")) closePalette();
-        if (!$("lightboxBackdrop").classList.contains("hidden")) $("lightboxBackdrop").classList.add("hidden");
-        if (!$("mdPreviewBackdrop").classList.contains("hidden")) $("mdPreviewBackdrop").classList.add("hidden");
-        if (!$("settingsBackdrop").classList.contains("hidden")) closeSettings(true);
-        if (!$("updateBackdrop").classList.contains("hidden")) $("updateBackdrop").classList.add("hidden");
-        if (!$("forwardBackdrop").classList.contains("hidden")) closeForwardModal();
-        if (!$("groupChatBackdrop").classList.contains("hidden")) closeGroupChatModal();
-        if (!$("renameGroupBackdrop").classList.contains("hidden")) closeRenameGroupModal();
-        closeMentionPopover();
-        if (!$("jumpDateBackdrop").classList.contains("hidden")) closeJumpDateModal();
-        if (!$("confirmBackdrop").classList.contains("hidden")) resolveConfirmDialog(false);
-        if (!$("profileCardPopover").classList.contains("hidden")) closeProfileCard();
+        // Close only the top-most open layer (LIFO) instead of dismissing every surface at once.
+        if (!$("confirmBackdrop").classList.contains("hidden")) { resolveConfirmDialog(false); return; }
+        if (!$("contextMenu").classList.contains("hidden")) { closeContextMenu(true); return; }
+        if (!$("reactPicker").classList.contains("hidden")) { closeReactPicker(); return; }
+        if (!$("emojiPanel").classList.contains("hidden")) { closeEmojiPanel(); return; }
+        if (!$("mentionPopover").classList.contains("hidden")) { closeMentionPopover(); return; }
+        if (!$("presetPopover").classList.contains("hidden")) { $("presetPopover").classList.add("hidden"); return; }
+        if (!$("profileCardPopover").classList.contains("hidden")) { closeProfileCard(); return; }
+        if (!$("statusPopover").classList.contains("hidden")) { $("statusPopover").classList.add("hidden"); return; }
+        if (!$("lightboxBackdrop").classList.contains("hidden")) { $("lightboxBackdrop").classList.add("hidden"); return; }
+        if (!$("mdPreviewBackdrop").classList.contains("hidden")) { $("mdPreviewBackdrop").classList.add("hidden"); return; }
+        if (!$("updateBackdrop").classList.contains("hidden")) { $("updateBackdrop").classList.add("hidden"); return; }
+        if (!$("forwardBackdrop").classList.contains("hidden")) { closeForwardModal(); return; }
+        if (!$("groupChatBackdrop").classList.contains("hidden")) { closeGroupChatModal(); return; }
+        if (!$("renameGroupBackdrop").classList.contains("hidden")) { closeRenameGroupModal(); return; }
+        if ($("editRoomBackdrop") && !$("editRoomBackdrop").classList.contains("hidden")) { closeEditRoomModal(); return; }
+        if (!$("jumpDateBackdrop").classList.contains("hidden")) { closeJumpDateModal(); return; }
+        if (!$("settingsBackdrop").classList.contains("hidden")) { requestCloseSettings(false); return; }
+        if (!$("paletteBackdrop").classList.contains("hidden")) { closePalette(); return; }
+        if (!$("chatSearchBar").classList.contains("hidden")) { closeChatSearch(); return; }
       }
     });
 
@@ -8400,6 +8499,8 @@
     };
 
     const THEME_DEFAULT_ACCENTS = {
+      ember: "#e06738",
+      porcelain: "#b9461a",
       obsidian: "#638cff",
       midnight: "#38bdf8",
       warm: "#d97757",

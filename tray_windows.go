@@ -1005,6 +1005,10 @@ func parseHexColor(hexStr string) (r, g, b float64) {
 
 func themeTileRGB(theme string) (r1, g1, b1, r2, g2, b2 float64, isLight bool) {
 	switch strings.ToLower(strings.TrimSpace(theme)) {
+	case "porcelain":
+		return 255, 255, 255, 244, 241, 236, true
+	case "ember":
+		return 18, 18, 22, 28, 27, 32, false
 	case "light":
 		return 255, 255, 255, 236, 242, 250, true
 	case "latte":
