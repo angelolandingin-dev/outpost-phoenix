@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/jpeg"
 	"image/png"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -22,6 +23,9 @@ import (
 const (
 	thumbCacheMaxEntries = 128
 	thumbCacheMaxBytes   = 16 * 1024 * 1024
+	maxImageMediaBytes   = 25 * 1024 * 1024
+	maxVideoMediaBytes   = 100 * 1024 * 1024
+	videoRangeChunkBytes = 2 * 1024 * 1024
 )
 
 type thumbCacheEntry struct {
@@ -103,8 +107,107 @@ func isAllowedMediaExt(ext string) (string, bool) {
 		return "image/x-icon", true
 	case ".svg":
 		return "image/svg+xml", true
+	case ".mp4":
+		return "video/mp4", true
+	case ".webm":
+		return "video/webm", true
 	default:
 		return "", false
+	}
+}
+
+func isVideoMediaExt(ext string) bool {
+	switch strings.ToLower(ext) {
+	case ".mp4", ".webm":
+		return true
+	default:
+		return false
+	}
+}
+
+// serveVideoMedia streams local MP4/WebM wallpapers with HTTP Range (206) support,
+// clamping each partial response to videoRangeChunkBytes so Wails's Windows
+// WebView2 AssetServer response buffer stays small even for large videos.
+func serveVideoMedia(w http.ResponseWriter, r *http.Request, resolved, mime string, size int64) {
+	f, err := os.Open(resolved)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+
+	w.Header().Set("Content-Type", mime)
+	w.Header().Set("Accept-Ranges", "bytes")
+	w.Header().Set("Cache-Control", "private, max-age=3600")
+
+	rangeHdr := strings.TrimSpace(r.Header.Get("Range"))
+	if strings.HasPrefix(rangeHdr, "bytes=") {
+		spec := strings.TrimPrefix(rangeHdr, "bytes=")
+		if comma := strings.IndexByte(spec, ','); comma >= 0 {
+			spec = spec[:comma]
+		}
+		dash := strings.IndexByte(spec, '-')
+		if dash < 0 {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", size))
+			http.Error(w, "invalid range", http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		startStr := strings.TrimSpace(spec[:dash])
+		endStr := strings.TrimSpace(spec[dash+1:])
+
+		var start, end int64
+		if startStr == "" {
+			suffix, err := strconv.ParseInt(endStr, 10, 64)
+			if err != nil || suffix <= 0 {
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", size))
+				http.Error(w, "invalid range", http.StatusRequestedRangeNotSatisfiable)
+				return
+			}
+			if suffix > size {
+				suffix = size
+			}
+			start = size - suffix
+			end = size - 1
+		} else {
+			parsedStart, err := strconv.ParseInt(startStr, 10, 64)
+			if err != nil || parsedStart < 0 || parsedStart >= size {
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", size))
+				http.Error(w, "range not satisfiable", http.StatusRequestedRangeNotSatisfiable)
+				return
+			}
+			start = parsedStart
+			if endStr == "" {
+				end = size - 1
+			} else {
+				parsedEnd, err := strconv.ParseInt(endStr, 10, 64)
+				if err != nil || parsedEnd < start {
+					w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", size))
+					http.Error(w, "range not satisfiable", http.StatusRequestedRangeNotSatisfiable)
+					return
+				}
+				end = min(parsedEnd, size-1)
+			}
+		}
+
+		maxEnd := start + videoRangeChunkBytes - 1
+		if end > maxEnd {
+			end = maxEnd
+		}
+		length := end - start + 1
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, size))
+		w.Header().Set("Content-Length", strconv.FormatInt(length, 10))
+		w.WriteHeader(http.StatusPartialContent)
+		if r.Method != http.MethodHead {
+			if _, err := f.Seek(start, io.SeekStart); err == nil {
+				_, _ = io.CopyN(w, f, length)
+			}
+		}
+		return
+	}
+
+	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+	if r.Method != http.MethodHead {
+		_, _ = io.Copy(w, f)
 	}
 }
 
@@ -191,9 +294,18 @@ func (a *App) localMediaHandler() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
+		isVideo := isVideoMediaExt(ext)
+		maxBytes := int64(maxImageMediaBytes)
+		if isVideo {
+			maxBytes = int64(maxVideoMediaBytes)
+		}
 		info, err := os.Stat(resolved)
-		if err != nil || info.IsDir() || info.Size() == 0 || info.Size() > 25*1024*1024 {
+		if err != nil || info.IsDir() || info.Size() == 0 || info.Size() > maxBytes {
 			http.NotFound(w, r)
+			return
+		}
+		if isVideo {
+			serveVideoMedia(w, r, resolved, fallbackMime, info.Size())
 			return
 		}
 

@@ -698,6 +698,25 @@ button {
   flex-direction: column;
   overflow: hidden;
   position: relative;
+  isolation: isolate;
+}
+
+.chat-wp-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+  z-index: -2;
+}
+
+.chat-wp-tint {
+  position: absolute;
+  inset: 0;
+  background: var(--wp-tint, transparent);
+  pointer-events: none;
+  z-index: -1;
 }
 
 .app-shell.buzzing {
