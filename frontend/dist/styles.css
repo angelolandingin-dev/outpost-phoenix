@@ -2228,6 +2228,7 @@ body.resizing-panels * {
   margin: 0 auto;
   display: flex;
   flex-direction: column;
+  container-type: inline-size;
 }
 
 .empty-state {
@@ -2338,6 +2339,16 @@ body.resizing-panels * {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
+}
+
+/* Reserve a Messenger-style side gutter for the floating hover action pill on
+ * normal/wide timelines so actions stay consistently beside every bubble
+ * without overlapping text. Narrow timelines (<600px) and Thread style fall
+ * back to .corner-float instead of cramping bubbles. */
+@container (min-width: 600px) {
+  .msg-col {
+    max-width: min(var(--msg-max-width, 86%), 780px, calc(100% - 266px));
+  }
 }
 
 .msg-group.outgoing .msg-col {
