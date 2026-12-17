@@ -25,6 +25,74 @@ import (
 //go:embed assets/outpost.ico
 var outpostICO []byte
 
+//go:embed assets/outpost-phoenix-mask.png
+var phoenixGlyphMaskPNG []byte
+
+var (
+	phoenixGlyphMaskOnce sync.Once
+	phoenixGlyphMask     *image.Gray
+)
+
+func loadPhoenixGlyphMask() *image.Gray {
+	phoenixGlyphMaskOnce.Do(func() {
+		img, err := png.Decode(bytes.NewReader(phoenixGlyphMaskPNG))
+		if err != nil {
+			return
+		}
+		if g, ok := img.(*image.Gray); ok {
+			phoenixGlyphMask = g
+			return
+		}
+		b := img.Bounds()
+		g := image.NewGray(image.Rect(0, 0, b.Dx(), b.Dy()))
+		for y := 0; y < b.Dy(); y++ {
+			for x := 0; x < b.Dx(); x++ {
+				g.SetGray(x, y, color.GrayModel.Convert(img.At(b.Min.X+x, b.Min.Y+y)).(color.Gray))
+			}
+		}
+		phoenixGlyphMask = g
+	})
+	return phoenixGlyphMask
+}
+
+// phoenixGlyphSample bilinearly samples the traced phoenix mark mask at icon
+// coordinates u,v in [-1,1] (matching the 1024-unit SVG canvas).
+func phoenixGlyphSample(mask *image.Gray, u, v float64) float64 {
+	if mask == nil {
+		return 0
+	}
+	b := mask.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w == 0 || h == 0 {
+		return 0
+	}
+	fx := (u+1.0)*0.5*float64(w) - 0.5
+	fy := (v+1.0)*0.5*float64(h) - 0.5
+	if fx < -0.5 || fy < -0.5 || fx > float64(w)-0.5 || fy > float64(h)-0.5 {
+		return 0
+	}
+	x0 := int(math.Floor(fx))
+	y0 := int(math.Floor(fy))
+	tx := fx - float64(x0)
+	ty := fy - float64(y0)
+	at := func(x, y int) float64 {
+		if x < 0 {
+			x = 0
+		} else if x >= w {
+			x = w - 1
+		}
+		if y < 0 {
+			y = 0
+		} else if y >= h {
+			y = h - 1
+		}
+		return float64(mask.Pix[(y-b.Min.Y)*mask.Stride+(x-b.Min.X)]) / 255.0
+	}
+	top := at(x0, y0)*(1-tx) + at(x0+1, y0)*tx
+	bottom := at(x0, y0+1)*(1-tx) + at(x0+1, y0+1)*tx
+	return top*(1-ty) + bottom*ty
+}
+
 const (
 	wmDestroy         = 0x0002
 	wmPaint           = 0x000F
@@ -61,42 +129,42 @@ const (
 	fwRegular         = 400
 	fwSemiBold        = 600
 	cleartypeQuality  = 5
-	ninBalloonClick  = wmUser + 5
-	nimAdd           = 0x00000000
-	nimModify        = 0x00000001
-	nimDelete        = 0x00000002
-	nifMessage       = 0x00000001
-	nifIcon          = 0x00000002
-	nifTip           = 0x00000004
-	nifInfo          = 0x00000010
-	niifInfo         = 0x00000001
-	niifWarning      = 0x00000002
-	niifUser         = 0x00000004
-	niifLargeIcon    = 0x00000020
-	mfString         = 0x00000000
-	mfSeparator      = 0x00000800
-	tpmRightButton   = 0x0002
-	tpmReturnCmd     = 0x0100
-	tpmNonotify      = 0x0080
-	flashwCaption    = 0x00000001
-	flashwTray       = 0x00000002
-	flashwAll        = flashwCaption | flashwTray
-	flashwTimerNoFG  = 0x0000000C
-	iconSmall        = 0
-	iconBig          = 1
-	iconSmall2       = 2
-	wsCaption        = 0x00C00000
-	swpNoSize        = 0x0001
-	swpNoMove        = 0x0002
-	swpNoZOrder      = 0x0004
-	swpNoActivate    = 0x0010
-	swpFrameChanged  = 0x0020
-	cmdTrayOpen      = 1001
-	cmdTrayOnline    = 1002
-	cmdTrayAway      = 1003
-	cmdTrayBusy      = 1004
-	cmdTrayInvisible = 1005
-	cmdTrayQuit      = 1099
+	ninBalloonClick   = wmUser + 5
+	nimAdd            = 0x00000000
+	nimModify         = 0x00000001
+	nimDelete         = 0x00000002
+	nifMessage        = 0x00000001
+	nifIcon           = 0x00000002
+	nifTip            = 0x00000004
+	nifInfo           = 0x00000010
+	niifInfo          = 0x00000001
+	niifWarning       = 0x00000002
+	niifUser          = 0x00000004
+	niifLargeIcon     = 0x00000020
+	mfString          = 0x00000000
+	mfSeparator       = 0x00000800
+	tpmRightButton    = 0x0002
+	tpmReturnCmd      = 0x0100
+	tpmNonotify       = 0x0080
+	flashwCaption     = 0x00000001
+	flashwTray        = 0x00000002
+	flashwAll         = flashwCaption | flashwTray
+	flashwTimerNoFG   = 0x0000000C
+	iconSmall         = 0
+	iconBig           = 1
+	iconSmall2        = 2
+	wsCaption         = 0x00C00000
+	swpNoSize         = 0x0001
+	swpNoMove         = 0x0002
+	swpNoZOrder       = 0x0004
+	swpNoActivate     = 0x0010
+	swpFrameChanged   = 0x0020
+	cmdTrayOpen       = 1001
+	cmdTrayOnline     = 1002
+	cmdTrayAway       = 1003
+	cmdTrayBusy       = 1004
+	cmdTrayInvisible  = 1005
+	cmdTrayQuit       = 1099
 )
 
 type wndClassExW struct {
@@ -171,96 +239,96 @@ type paintStruct struct {
 }
 
 var (
-	modUser32                   = syscall.NewLazyDLL("user32.dll")
-	modGdi32                    = syscall.NewLazyDLL("gdi32.dll")
-	modShell32                  = syscall.NewLazyDLL("shell32.dll")
-	modKernel32                 = syscall.NewLazyDLL("kernel32.dll")
-	modAdvapi32                 = syscall.NewLazyDLL("advapi32.dll")
-	modOle32                    = syscall.NewLazyDLL("ole32.dll")
-	procCoInitializeEx          = modOle32.NewProc("CoInitializeEx")
-	procCoUninitialize          = modOle32.NewProc("CoUninitialize")
-	procCoCreateInstance        = modOle32.NewProc("CoCreateInstance")
-	procGetForegroundWindow     = modUser32.NewProc("GetForegroundWindow")
-	procSetWindowLongPtrW       = modUser32.NewProc("SetWindowLongPtrW")
-	procAttachThreadInput       = modUser32.NewProc("AttachThreadInput")
-	procBringWindowToTop        = modUser32.NewProc("BringWindowToTop")
-	procGetCurrentThreadId      = modKernel32.NewProc("GetCurrentThreadId")
-	procRegOpenKeyExW           = modAdvapi32.NewProc("RegOpenKeyExW")
-	procRegSetValueExW          = modAdvapi32.NewProc("RegSetValueExW")
-	procRegDeleteValueW         = modAdvapi32.NewProc("RegDeleteValueW")
-	procRegCloseKey             = modAdvapi32.NewProc("RegCloseKey")
-	procRegisterClassExW        = modUser32.NewProc("RegisterClassExW")
-	procRegisterWindowMessageW  = modUser32.NewProc("RegisterWindowMessageW")
-	procCreateWindowExW         = modUser32.NewProc("CreateWindowExW")
-	procDefWindowProcW          = modUser32.NewProc("DefWindowProcW")
-	procDestroyWindow           = modUser32.NewProc("DestroyWindow")
-	procGetMessageW             = modUser32.NewProc("GetMessageW")
-	procTranslateMessage        = modUser32.NewProc("TranslateMessage")
-	procDispatchMessageW        = modUser32.NewProc("DispatchMessageW")
-	procPostQuitMessage         = modUser32.NewProc("PostQuitMessage")
-	procPostMessageW            = modUser32.NewProc("PostMessageW")
-	procSendMessageW            = modUser32.NewProc("SendMessageW")
-	procBeginPaint              = modUser32.NewProc("BeginPaint")
-	procEndPaint                = modUser32.NewProc("EndPaint")
-	procFillRect                = modUser32.NewProc("FillRect")
-	procDrawTextW               = modUser32.NewProc("DrawTextW")
-	procDrawIconEx              = modUser32.NewProc("DrawIconEx")
-	procInvalidateRect          = modUser32.NewProc("InvalidateRect")
-	procSetTimer                = modUser32.NewProc("SetTimer")
-	procKillTimer               = modUser32.NewProc("KillTimer")
-	procSetWindowRgn            = modUser32.NewProc("SetWindowRgn")
-	procSystemParametersInfoW   = modUser32.NewProc("SystemParametersInfoW")
-	procCreateSolidBrush        = modGdi32.NewProc("CreateSolidBrush")
-	procCreateRoundRectRgn      = modGdi32.NewProc("CreateRoundRectRgn")
-	procCreateFontW             = modGdi32.NewProc("CreateFontW")
-	procSelectObject            = modGdi32.NewProc("SelectObject")
-	procDeleteObject            = modGdi32.NewProc("DeleteObject")
-	procSetBkMode               = modGdi32.NewProc("SetBkMode")
-	procSetTextColor            = modGdi32.NewProc("SetTextColor")
-	procCreatePopupMenu         = modUser32.NewProc("CreatePopupMenu")
-	procAppendMenuW             = modUser32.NewProc("AppendMenuW")
-	procSetMenuDefaultItem      = modUser32.NewProc("SetMenuDefaultItem")
-	procTrackPopupMenu          = modUser32.NewProc("TrackPopupMenu")
-	procDestroyMenu             = modUser32.NewProc("DestroyMenu")
-	procGetCursorPos            = modUser32.NewProc("GetCursorPos")
-	procLoadCursorW             = modUser32.NewProc("LoadCursorW")
-	procSetCursor               = modUser32.NewProc("SetCursor")
-	procOpenClipboard           = modUser32.NewProc("OpenClipboard")
-	procEmptyClipboard          = modUser32.NewProc("EmptyClipboard")
-	procSetClipboardData        = modUser32.NewProc("SetClipboardData")
-	procCloseClipboard          = modUser32.NewProc("CloseClipboard")
-	procGlobalAlloc             = modKernel32.NewProc("GlobalAlloc")
-	procGlobalLock              = modKernel32.NewProc("GlobalLock")
-	procGlobalUnlock            = modKernel32.NewProc("GlobalUnlock")
-	procGlobalFree              = modKernel32.NewProc("GlobalFree")
-	procRtlMoveMemory           = modKernel32.NewProc("RtlMoveMemory")
-	procSetForegroundWindow     = modUser32.NewProc("SetForegroundWindow")
-	procShowWindow              = modUser32.NewProc("ShowWindow")
-	procIsIconic                = modUser32.NewProc("IsIconic")
-	procIsWindowVisible         = modUser32.NewProc("IsWindowVisible")
-	procFindWindowW             = modUser32.NewProc("FindWindowW")
-	procEnumWindows             = modUser32.NewProc("EnumWindows")
-	procGetWindowThreadProcID   = modUser32.NewProc("GetWindowThreadProcessId")
-	procGetWindowTextW          = modUser32.NewProc("GetWindowTextW")
-	procGetWindowLongPtrW       = modUser32.NewProc("GetWindowLongPtrW")
-	procSetClassLongPtrW        = modUser32.NewProc("SetClassLongPtrW")
-	procSetWindowPos            = modUser32.NewProc("SetWindowPos")
-	procGetSystemMetrics        = modUser32.NewProc("GetSystemMetrics")
-	procGetDpiForWindow         = modUser32.NewProc("GetDpiForWindow")
-	procFlashWindowEx           = modUser32.NewProc("FlashWindowEx")
-	procCreateIconFromResEx     = modUser32.NewProc("CreateIconFromResourceEx")
-	procDestroyIcon             = modUser32.NewProc("DestroyIcon")
-	procLoadIconW               = modUser32.NewProc("LoadIconW")
-	procShellNotifyIconW        = modShell32.NewProc("Shell_NotifyIconW")
-	procSetCurrentProcessAUMID  = modShell32.NewProc("SetCurrentProcessExplicitAppUserModelID")
-	procSHChangeNotify          = modShell32.NewProc("SHChangeNotify")
-	procGetModuleHandleW        = modKernel32.NewProc("GetModuleHandleW")
-	procGetCurrentProcessId     = modKernel32.NewProc("GetCurrentProcessId")
-	procCreateMutexW            = modKernel32.NewProc("CreateMutexW")
-	procCloseHandle             = modKernel32.NewProc("CloseHandle")
-	globalTray                  *TrayManager
-	singleInstanceHandle        uintptr
-	wmTaskbarCreated            uint32
+	modUser32                  = syscall.NewLazyDLL("user32.dll")
+	modGdi32                   = syscall.NewLazyDLL("gdi32.dll")
+	modShell32                 = syscall.NewLazyDLL("shell32.dll")
+	modKernel32                = syscall.NewLazyDLL("kernel32.dll")
+	modAdvapi32                = syscall.NewLazyDLL("advapi32.dll")
+	modOle32                   = syscall.NewLazyDLL("ole32.dll")
+	procCoInitializeEx         = modOle32.NewProc("CoInitializeEx")
+	procCoUninitialize         = modOle32.NewProc("CoUninitialize")
+	procCoCreateInstance       = modOle32.NewProc("CoCreateInstance")
+	procGetForegroundWindow    = modUser32.NewProc("GetForegroundWindow")
+	procSetWindowLongPtrW      = modUser32.NewProc("SetWindowLongPtrW")
+	procAttachThreadInput      = modUser32.NewProc("AttachThreadInput")
+	procBringWindowToTop       = modUser32.NewProc("BringWindowToTop")
+	procGetCurrentThreadId     = modKernel32.NewProc("GetCurrentThreadId")
+	procRegOpenKeyExW          = modAdvapi32.NewProc("RegOpenKeyExW")
+	procRegSetValueExW         = modAdvapi32.NewProc("RegSetValueExW")
+	procRegDeleteValueW        = modAdvapi32.NewProc("RegDeleteValueW")
+	procRegCloseKey            = modAdvapi32.NewProc("RegCloseKey")
+	procRegisterClassExW       = modUser32.NewProc("RegisterClassExW")
+	procRegisterWindowMessageW = modUser32.NewProc("RegisterWindowMessageW")
+	procCreateWindowExW        = modUser32.NewProc("CreateWindowExW")
+	procDefWindowProcW         = modUser32.NewProc("DefWindowProcW")
+	procDestroyWindow          = modUser32.NewProc("DestroyWindow")
+	procGetMessageW            = modUser32.NewProc("GetMessageW")
+	procTranslateMessage       = modUser32.NewProc("TranslateMessage")
+	procDispatchMessageW       = modUser32.NewProc("DispatchMessageW")
+	procPostQuitMessage        = modUser32.NewProc("PostQuitMessage")
+	procPostMessageW           = modUser32.NewProc("PostMessageW")
+	procSendMessageW           = modUser32.NewProc("SendMessageW")
+	procBeginPaint             = modUser32.NewProc("BeginPaint")
+	procEndPaint               = modUser32.NewProc("EndPaint")
+	procFillRect               = modUser32.NewProc("FillRect")
+	procDrawTextW              = modUser32.NewProc("DrawTextW")
+	procDrawIconEx             = modUser32.NewProc("DrawIconEx")
+	procInvalidateRect         = modUser32.NewProc("InvalidateRect")
+	procSetTimer               = modUser32.NewProc("SetTimer")
+	procKillTimer              = modUser32.NewProc("KillTimer")
+	procSetWindowRgn           = modUser32.NewProc("SetWindowRgn")
+	procSystemParametersInfoW  = modUser32.NewProc("SystemParametersInfoW")
+	procCreateSolidBrush       = modGdi32.NewProc("CreateSolidBrush")
+	procCreateRoundRectRgn     = modGdi32.NewProc("CreateRoundRectRgn")
+	procCreateFontW            = modGdi32.NewProc("CreateFontW")
+	procSelectObject           = modGdi32.NewProc("SelectObject")
+	procDeleteObject           = modGdi32.NewProc("DeleteObject")
+	procSetBkMode              = modGdi32.NewProc("SetBkMode")
+	procSetTextColor           = modGdi32.NewProc("SetTextColor")
+	procCreatePopupMenu        = modUser32.NewProc("CreatePopupMenu")
+	procAppendMenuW            = modUser32.NewProc("AppendMenuW")
+	procSetMenuDefaultItem     = modUser32.NewProc("SetMenuDefaultItem")
+	procTrackPopupMenu         = modUser32.NewProc("TrackPopupMenu")
+	procDestroyMenu            = modUser32.NewProc("DestroyMenu")
+	procGetCursorPos           = modUser32.NewProc("GetCursorPos")
+	procLoadCursorW            = modUser32.NewProc("LoadCursorW")
+	procSetCursor              = modUser32.NewProc("SetCursor")
+	procOpenClipboard          = modUser32.NewProc("OpenClipboard")
+	procEmptyClipboard         = modUser32.NewProc("EmptyClipboard")
+	procSetClipboardData       = modUser32.NewProc("SetClipboardData")
+	procCloseClipboard         = modUser32.NewProc("CloseClipboard")
+	procGlobalAlloc            = modKernel32.NewProc("GlobalAlloc")
+	procGlobalLock             = modKernel32.NewProc("GlobalLock")
+	procGlobalUnlock           = modKernel32.NewProc("GlobalUnlock")
+	procGlobalFree             = modKernel32.NewProc("GlobalFree")
+	procRtlMoveMemory          = modKernel32.NewProc("RtlMoveMemory")
+	procSetForegroundWindow    = modUser32.NewProc("SetForegroundWindow")
+	procShowWindow             = modUser32.NewProc("ShowWindow")
+	procIsIconic               = modUser32.NewProc("IsIconic")
+	procIsWindowVisible        = modUser32.NewProc("IsWindowVisible")
+	procFindWindowW            = modUser32.NewProc("FindWindowW")
+	procEnumWindows            = modUser32.NewProc("EnumWindows")
+	procGetWindowThreadProcID  = modUser32.NewProc("GetWindowThreadProcessId")
+	procGetWindowTextW         = modUser32.NewProc("GetWindowTextW")
+	procGetWindowLongPtrW      = modUser32.NewProc("GetWindowLongPtrW")
+	procSetClassLongPtrW       = modUser32.NewProc("SetClassLongPtrW")
+	procSetWindowPos           = modUser32.NewProc("SetWindowPos")
+	procGetSystemMetrics       = modUser32.NewProc("GetSystemMetrics")
+	procGetDpiForWindow        = modUser32.NewProc("GetDpiForWindow")
+	procFlashWindowEx          = modUser32.NewProc("FlashWindowEx")
+	procCreateIconFromResEx    = modUser32.NewProc("CreateIconFromResourceEx")
+	procDestroyIcon            = modUser32.NewProc("DestroyIcon")
+	procLoadIconW              = modUser32.NewProc("LoadIconW")
+	procShellNotifyIconW       = modShell32.NewProc("Shell_NotifyIconW")
+	procSetCurrentProcessAUMID = modShell32.NewProc("SetCurrentProcessExplicitAppUserModelID")
+	procSHChangeNotify         = modShell32.NewProc("SHChangeNotify")
+	procGetModuleHandleW       = modKernel32.NewProc("GetModuleHandleW")
+	procGetCurrentProcessId    = modKernel32.NewProc("GetCurrentProcessId")
+	procCreateMutexW           = modKernel32.NewProc("CreateMutexW")
+	procCloseHandle            = modKernel32.NewProc("CloseHandle")
+	globalTray                 *TrayManager
+	singleInstanceHandle       uintptr
+	wmTaskbarCreated           uint32
 )
 
 type TrayManager struct {
@@ -991,17 +1059,8 @@ func renderDynamicIconPNG(size int, theme, accentHex string) []byte {
 	g1 = g1*0.86 + ag*0.14
 	b1 = b1*0.86 + ab*0.14
 
-	// Beacon dot highlight
-	dr, dg, db := ar, ag, ab
-	if !isLight {
-		dr = ar*0.65 + 255*0.35
-		dg = ag*0.65 + 255*0.35
-		db = ab*0.65 + 255*0.35
-	}
-
+	glyphMask := loadPhoenixGlyphMask()
 	img := image.NewNRGBA(image.Rect(0, 0, size, size))
-	cos1, sin1 := math.Cos(0.28), math.Sin(0.28)
-	cos2, sin2 := math.Cos(1.30), math.Sin(1.30)
 
 	for py := 0; py < size; py++ {
 		for px := 0; px < size; px++ {
@@ -1040,28 +1099,10 @@ func renderDynamicIconPNG(size int, theme, accentHex string) []byte {
 						b = b*(1-rim) + ab*rim
 					}
 
-					cx, cy := u+0.04, v-0.04
-					dist := math.Hypot(cx, cy)
-					angle := math.Atan2(-cy, cx)
-					inGap := angle > 0.28 && angle < 1.30
-					ringSdf := math.Abs(dist-0.42) - 0.12
-					cap1 := math.Hypot(cx-0.42*cos1, cy+0.42*sin1) - 0.12
-					cap2 := math.Hypot(cx-0.42*cos2, cy+0.42*sin2) - 0.12
-					nodeSdf := math.Hypot(u-0.34, v+0.34) - 0.17
-
-					glyphSdf := math.Min(math.Min(cap1, cap2), nodeSdf)
-					if !inGap {
-						glyphSdf = math.Min(glyphSdf, ringSdf)
-					}
-					if glyphSdf < aa {
-						ga := 1.0 - smoothstepIcon(-aa, aa, glyphSdf)
-						gr, gg, gb := ar, ag, ab
-						if nodeSdf < aa {
-							gr, gg, gb = dr, dg, db
-						}
-						r = r*(1-ga) + gr*ga
-						g = g*(1-ga) + gg*ga
-						b = b*(1-ga) + gb*ga
+					if ga := phoenixGlyphSample(glyphMask, u, v); ga > 0 {
+						r = r*(1-ga) + ar*ga
+						g = g*(1-ga) + ag*ga
+						b = b*(1-ga) + ab*ga
 					}
 
 					sr += r * bgAlpha
