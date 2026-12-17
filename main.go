@@ -56,7 +56,10 @@ func main() {
 		MinWidth:         820,
 		MinHeight:        540,
 		Frameless:        true,
-		AssetServer:      &assetserver.Options{Assets: assets},
+		AssetServer: &assetserver.Options{
+			Assets:  assets,
+			Handler: app.localMediaHandler(),
+		},
 		BackgroundColour: &options.RGBA{R: 12, G: 13, B: 16, A: 255},
 		OnStartup:        app.startup,
 		OnBeforeClose:    app.beforeClose,

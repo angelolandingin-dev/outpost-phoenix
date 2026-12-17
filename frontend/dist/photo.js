@@ -87,6 +87,10 @@
   function close() {
     if (!els) init();
     if (els && els.backdrop) els.backdrop.classList.add("hidden");
+    if (els && els.img) {
+      els.img.onload = null;
+      els.img.removeAttribute("src");
+    }
   }
 
   function isOpen() {
