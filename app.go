@@ -53,7 +53,6 @@ type BootstrapData struct {
 	Contacts        []Contact       `json:"contacts"`
 	Chatrooms       []Chatroom      `json:"chatrooms"`
 	Presets         []PresetMessage `json:"presets"`
-	Profiles        []string        `json:"profiles"`
 	AvailableMonths []string        `json:"availableMonths"`
 	LoadedMonths    []string        `json:"loadedMonths"`
 	Update          *UpdateInfo     `json:"update"`
@@ -351,9 +350,9 @@ func (a *App) startup(ctx context.Context) {
 		runtime.WindowSetAlwaysOnTop(ctx, true)
 	}
 
-	// Load local history only when a saved username or explicit profile dir is known
-	// so unauthenticated startup never creates a stray Profiles\Default directory.
-	if strings.TrimSpace(a.config.ProfileDir) != "" || strings.TrimSpace(a.config.Username) != "" {
+	// Load local history only when a saved account exists so unauthenticated
+	// startup never creates a stray Profiles\Default directory.
+	if strings.TrimSpace(a.config.Username) != "" {
 		a.loadLocalHistory()
 	}
 
@@ -540,7 +539,6 @@ func (a *App) applyLocalStars(msgs []Message) {
 
 func (a *App) loadLocalHistory() {
 	a.mu.RLock()
-	preferred := a.config.ProfileDir
 	username := a.auth.Username
 	if username == "" {
 		username = a.config.Username
@@ -549,8 +547,8 @@ func (a *App) loadLocalHistory() {
 	a.mu.RUnlock()
 
 	var profileDir string
-	if strings.TrimSpace(preferred) != "" || strings.TrimSpace(username) != "" {
-		profileDir = ensureOMProfileDir(preferred, username)
+	if strings.TrimSpace(username) != "" {
+		profileDir = ensureOMProfileDir("", username)
 	}
 	var meta *MetadataCache
 	var allMonths, loadedMonths []string
@@ -606,7 +604,6 @@ func (a *App) Login(host string, port int, username, password string, remember b
 		a.meta = nil
 		a.messages = nil
 	}
-	preferredProfileDir := a.config.ProfileDir
 	initDisplayName := username
 	if a.meta != nil && a.meta.SelfName != "" && strings.EqualFold(prevUsername, username) {
 		initDisplayName = a.meta.SelfName
@@ -617,7 +614,7 @@ func (a *App) Login(host string, port int, username, password string, remember b
 		old.Close()
 	}
 	if initProfileDir == "" || !strings.EqualFold(prevUsername, username) {
-		if resolved := ensureOMProfileDir(preferredProfileDir, username); resolved != "" {
+		if resolved := ensureOMProfileDir("", username); resolved != "" {
 			initProfileDir = resolved
 		}
 	}
@@ -725,7 +722,7 @@ func (a *App) Login(host string, port int, username, password string, remember b
 	if needHistoryReload {
 		profileDir := initProfileDir
 		if profileDir == "" {
-			profileDir = ensureOMProfileDir(cfgCopy.ProfileDir, username)
+			profileDir = ensureOMProfileDir("", username)
 		}
 		var diskMeta *MetadataCache
 		var allMonths, loadedMonths []string
@@ -3818,7 +3815,6 @@ func (a *App) GetBootstrap() BootstrapData {
 		Contacts:        contacts,
 		Chatrooms:       chatrooms,
 		Presets:         presets,
-		Profiles:        listProfileDirs(),
 		AvailableMonths: append([]string{}, a.availableMonths...),
 		LoadedMonths:    append([]string{}, a.loadedMonths...),
 		Update:          upd,
@@ -5014,7 +5010,6 @@ func (a *App) SaveConfig(cfg AppConfig) (AppConfig, error) {
 		cfg.MutedConvos = append([]string{}, a.config.MutedConvos...)
 	}
 	normalizeConfig(&cfg)
-	profileChanged := cfg.ProfileDir != a.config.ProfileDir
 	prereleaseChanged := cfg.IncludePrereleases != a.config.IncludePrereleases
 	if prereleaseChanged {
 		a.lastUpdate = nil
@@ -5029,9 +5024,6 @@ func (a *App) SaveConfig(cfg AppConfig) (AppConfig, error) {
 	a.PreviewAppIcon(cfg.Theme, cfg.Accent)
 	if err := saveConfigFile(cfg); err != nil {
 		return cfg, err
-	}
-	if profileChanged {
-		a.loadLocalHistory()
 	}
 	if prereleaseChanged && cfg.AutoCheckUpdates {
 		go a.checkAndEmitUpdate()

@@ -108,7 +108,6 @@
     availableMonths: [],
     loadedMonths: [],
     config: {
-      profileDir: "",
       theme: "obsidian",
       accent: "#638cff",
       bgColor: "",
@@ -154,7 +153,6 @@
     },
     draftConfig: null,
     status: { version: "0.2.0", repoUrl: "", selfName: "", myStatus: "Online", serverAddr: "" },
-    profiles: [],
     update: null,
     tab: "all",
     unreadOnly: false,
@@ -6637,12 +6635,6 @@
     $("autoUpdateToggle").checked = Boolean(cfg.autoCheckUpdates);
     if ($("prereleaseToggle")) $("prereleaseToggle").checked = Boolean(cfg.includePrereleases);
 
-    const opts = [`<option value="">Auto-detect latest profile</option>`];
-    for (const p of state.profiles) {
-      const sel = cfg.profileDir === p ? "selected" : "";
-      opts.push(`<option value="${esc(p)}" ${sel}>${esc(p)}</option>`);
-    }
-    $("profileSelect").innerHTML = opts.join("");
     // Any draft change that reaches the UI must refresh the save bar, including
     // ones that resolve async (native file dialog, wallpaper colour sampling).
     updateSettingsDirtyUI();
@@ -6778,7 +6770,6 @@
     if (!state.draftConfig) return null;
     return {
       ...state.draftConfig,
-      profileDir: $("profileSelect") ? $("profileSelect").value : state.draftConfig.profileDir,
       showAvatars: $("showAvatarsToggle") ? $("showAvatarsToggle").checked : state.draftConfig.showAvatars,
       use24Hour: $("use24HourToggle") ? $("use24HourToggle").checked : state.draftConfig.use24Hour,
       enterToSend: $("enterToSendToggle") ? $("enterToSendToggle").checked : state.draftConfig.enterToSend,
@@ -9367,7 +9358,6 @@
 
     $("saveSettingsBtn").onclick = async () => {
       if (!state.draftConfig) return;
-      state.draftConfig.profileDir = $("profileSelect").value;
       state.draftConfig.showAvatars = $("showAvatarsToggle").checked;
       state.draftConfig.use24Hour = $("use24HourToggle").checked;
       state.draftConfig.enterToSend = $("enterToSendToggle").checked;
@@ -9428,7 +9418,6 @@
     normalizeAvatarBlobUrls(state.contacts, state.chatrooms);
     invalidateConvoCache();
     state.presets = data.presets || [];
-    state.profiles = data.profiles || [];
     state.availableMonths = data.availableMonths || [];
     state.loadedMonths = data.loadedMonths || [];
     if (data.update) state.update = data.update;

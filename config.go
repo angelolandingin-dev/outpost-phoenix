@@ -12,7 +12,6 @@ type AppConfig struct {
 	Username         string   `json:"username"`
 	SavedPassword    string   `json:"savedPassword"`
 	RememberLogin    bool     `json:"rememberLogin"`
-	ProfileDir       string   `json:"profileDir"`
 	Theme            string   `json:"theme"`
 	Accent           string   `json:"accent"`
 	BgColor          string   `json:"bgColor"`
@@ -73,7 +72,6 @@ func defaultConfig() AppConfig {
 		Username:         "",
 		SavedPassword:    "",
 		RememberLogin:    true,
-		ProfileDir:       "",
 		Theme:            "ember",
 		Accent:           "#e06738",
 		BgColor:          "",
