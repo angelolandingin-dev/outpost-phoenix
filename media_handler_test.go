@@ -72,3 +72,51 @@ func TestLocalMediaHandlerScalesLargeImageAndCaches(t *testing.T) {
 		t.Fatalf("expected 404 for non-image, got %d", recTxt.Code)
 	}
 }
+
+func TestLocalMediaHandlerServesVideoRange(t *testing.T) {
+	dir := t.TempDir()
+	vidPath := filepath.Join(dir, "loop.mp4")
+	payload := bytes.Repeat([]byte("0123456789abcdef"), 256*1024) // 4 MiB
+	if err := os.WriteFile(vidPath, payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	app := NewApp()
+	h := app.localMediaHandler()
+
+	// Explicit small Range request
+	req := httptest.NewRequest(http.MethodGet, "/om-media?p="+url.QueryEscape(vidPath), nil)
+	req.Header.Set("Range", "bytes=16-31")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusPartialContent {
+		t.Fatalf("expected 206, got %d", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "video/mp4" {
+		t.Fatalf("expected video/mp4, got %q", ct)
+	}
+	if got := rec.Body.String(); got != "0123456789abcdef" {
+		t.Fatalf("unexpected range body: %q", got)
+	}
+
+	// Open-ended Range request should be clamped to videoRangeChunkBytes (2 MiB)
+	reqOpen := httptest.NewRequest(http.MethodGet, "/om-media?p="+url.QueryEscape(vidPath), nil)
+	reqOpen.Header.Set("Range", "bytes=0-")
+	recOpen := httptest.NewRecorder()
+	h.ServeHTTP(recOpen, reqOpen)
+	if recOpen.Code != http.StatusPartialContent {
+		t.Fatalf("expected 206, got %d", recOpen.Code)
+	}
+	if recOpen.Body.Len() != videoRangeChunkBytes {
+		t.Fatalf("expected clamped chunk %d, got %d", videoRangeChunkBytes, recOpen.Body.Len())
+	}
+
+	// Unsatisfiable range -> 416
+	reqBad := httptest.NewRequest(http.MethodGet, "/om-media?p="+url.QueryEscape(vidPath), nil)
+	reqBad.Header.Set("Range", "bytes=99999999-")
+	recBad := httptest.NewRecorder()
+	h.ServeHTTP(recBad, reqBad)
+	if recBad.Code != http.StatusRequestedRangeNotSatisfiable {
+		t.Fatalf("expected 416, got %d", recBad.Code)
+	}
+}

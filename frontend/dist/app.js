@@ -2320,67 +2320,109 @@
     return "#" + [r, g, b].map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0")).join("");
   }
 
-  function sampleWallpaperPaletteFromDataURL(dataUrl) {
+  function isVideoWallpaperPath(filePath) {
+    return /\.(mp4|webm)$/i.test(String(filePath || "").trim());
+  }
+
+  function extractPaletteFromDrawable(drawable) {
+    const w = 64, h = 64;
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    ctx.drawImage(drawable, 0, 0, w, h);
+    const { data } = ctx.getImageData(0, 0, w, h);
+
+    let bgR = 0, bgG = 0, bgB = 0, bgCount = 0;
+    const buckets = new Map();
+    for (let i = 0; i < data.length; i += 4) {
+      const a = data[i + 3];
+      if (a < 180) continue;
+      const r = data[i], g = data[i + 1], b = data[i + 2];
+      bgR += r; bgG += g; bgB += b; bgCount++;
+
+      const max = Math.max(r, g, b), min = Math.min(r, g, b);
+      const sat = max === 0 ? 0 : (max - min) / max;
+      const lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+      if (sat < 0.22 || lum < 0.16 || lum > 0.90) continue;
+      const key = `${r >> 4},${g >> 4},${b >> 4}`;
+      const cur = buckets.get(key) || { r: 0, g: 0, b: 0, score: 0, n: 0 };
+      cur.r += r; cur.g += g; cur.b += b; cur.n++;
+      cur.score += sat * sat * (1 - Math.abs(lum - 0.56));
+      buckets.set(key, cur);
+    }
+    if (!bgCount) throw new Error("Empty image");
+
+    const avgR = bgR / bgCount, avgG = bgG / bgCount, avgB = bgB / bgCount;
+    const avgLum = relLuminance(avgR, avgG, avgB);
+    const bgHsl = rgbToHsl(avgR, avgG, avgB);
+
+    let best = null;
+    for (const b of buckets.values()) {
+      if (!best || b.score > best.score) best = b;
+    }
+    const accR = best ? best.r / best.n : avgR;
+    const accG = best ? best.g / best.n : avgG;
+    const accB = best ? best.b / best.n : avgB;
+    const accHsl = rgbToHsl(accR, accG, accB);
+
+    return {
+      bgH: bgHsl.s < 0.05 && accHsl.s >= 0.08 ? accHsl.h : bgHsl.h,
+      bgS: bgHsl.s,
+      bgL: bgHsl.l,
+      avgLum,
+      accH: accHsl.h,
+      accS: accHsl.s,
+      accL: accHsl.l,
+    };
+  }
+
+  function sampleWallpaperPaletteFromImageUrl(url) {
     return new Promise((resolve, reject) => {
       const img = new Image();
       img.onload = () => {
         try {
-          const w = 64, h = 64;
-          const canvas = document.createElement("canvas");
-          canvas.width = w;
-          canvas.height = h;
-          const ctx = canvas.getContext("2d", { willReadFrequently: true });
-          ctx.drawImage(img, 0, 0, w, h);
-          const { data } = ctx.getImageData(0, 0, w, h);
-
-          let bgR = 0, bgG = 0, bgB = 0, bgCount = 0;
-          const buckets = new Map();
-          for (let i = 0; i < data.length; i += 4) {
-            const a = data[i + 3];
-            if (a < 180) continue;
-            const r = data[i], g = data[i + 1], b = data[i + 2];
-            bgR += r; bgG += g; bgB += b; bgCount++;
-
-            const max = Math.max(r, g, b), min = Math.min(r, g, b);
-            const sat = max === 0 ? 0 : (max - min) / max;
-            const lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
-            if (sat < 0.22 || lum < 0.16 || lum > 0.90) continue;
-            const key = `${r >> 4},${g >> 4},${b >> 4}`;
-            const cur = buckets.get(key) || { r: 0, g: 0, b: 0, score: 0, n: 0 };
-            cur.r += r; cur.g += g; cur.b += b; cur.n++;
-            cur.score += sat * sat * (1 - Math.abs(lum - 0.56));
-            buckets.set(key, cur);
-          }
-          if (!bgCount) return reject(new Error("Empty image"));
-
-          const avgR = bgR / bgCount, avgG = bgG / bgCount, avgB = bgB / bgCount;
-          const avgLum = relLuminance(avgR, avgG, avgB);
-          const bgHsl = rgbToHsl(avgR, avgG, avgB);
-
-          let best = null;
-          for (const b of buckets.values()) {
-            if (!best || b.score > best.score) best = b;
-          }
-          const accR = best ? best.r / best.n : avgR;
-          const accG = best ? best.g / best.n : avgG;
-          const accB = best ? best.b / best.n : avgB;
-          const accHsl = rgbToHsl(accR, accG, accB);
-
-          resolve({
-            bgH: bgHsl.s < 0.05 && accHsl.s >= 0.08 ? accHsl.h : bgHsl.h,
-            bgS: bgHsl.s,
-            bgL: bgHsl.l,
-            avgLum,
-            accH: accHsl.h,
-            accS: accHsl.s,
-            accL: accHsl.l,
-          });
+          resolve(extractPaletteFromDrawable(img));
         } catch (e) {
           reject(e);
         }
       };
       img.onerror = () => reject(new Error("Could not decode wallpaper"));
-      img.src = dataUrl;
+      img.src = url;
+    });
+  }
+
+  function sampleWallpaperPaletteFromVideoUrl(url) {
+    return new Promise((resolve, reject) => {
+      const vid = document.createElement("video");
+      let settled = false;
+      const cleanup = () => {
+        clearTimeout(timer);
+        vid.onloadeddata = null;
+        vid.onerror = null;
+        vid.pause();
+        vid.removeAttribute("src");
+        vid.load();
+      };
+      const done = (fn, val) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        fn(val);
+      };
+      const timer = setTimeout(() => done(reject, new Error("Timed out decoding video wallpaper")), 6000);
+      vid.muted = true;
+      vid.playsInline = true;
+      vid.preload = "auto";
+      vid.onloadeddata = () => {
+        try {
+          done(resolve, extractPaletteFromDrawable(vid));
+        } catch (e) {
+          done(reject, e);
+        }
+      };
+      vid.onerror = () => done(reject, new Error("Could not decode video wallpaper"));
+      vid.src = url;
     });
   }
 
@@ -2427,9 +2469,23 @@
     if (wallpaperPaletteCache.has(wallpaperPath)) {
       return wallpaperPaletteCache.get(wallpaperPath);
     }
-    const dataUrl = await api().GetImageDataURL(wallpaperPath);
-    if (!dataUrl) return null;
-    const palette = await sampleWallpaperPaletteFromDataURL(dataUrl);
+    let palette = null;
+    if (isVideoWallpaperPath(wallpaperPath)) {
+      const stage = $("timeline")?.closest(".chat-stage");
+      const activeVid = stage?.dataset.wpPath === wallpaperPath ? stage.querySelector(":scope > video.chat-wp-video") : null;
+      if (activeVid && activeVid.readyState >= 2) {
+        palette = extractPaletteFromDrawable(activeVid);
+      } else {
+        const videoUrl = localMediaUrl(wallpaperPath);
+        if (!videoUrl) return null;
+        palette = await sampleWallpaperPaletteFromVideoUrl(videoUrl);
+      }
+    } else {
+      const thumbUrl = localMediaUrl(wallpaperPath, 256);
+      if (!thumbUrl) return null;
+      palette = await sampleWallpaperPaletteFromImageUrl(thumbUrl);
+    }
+    if (!palette) return null;
     wallpaperPaletteCache.set(wallpaperPath, palette);
     return palette;
   }
@@ -2513,6 +2569,19 @@
     return isLight ? `rgba(255, 255, 255, ${dim})` : `rgba(10, 12, 18, ${dim})`;
   }
 
+  function removeVideoWallpaper(stage) {
+    if (!stage) return;
+    const vid = stage.querySelector(":scope > video.chat-wp-video");
+    if (vid) {
+      vid.pause();
+      vid.removeAttribute("src");
+      vid.load();
+      vid.remove();
+    }
+    const tint = stage.querySelector(":scope > .chat-wp-tint");
+    if (tint) tint.remove();
+  }
+
   let wallpaperReqToken = 0;
   async function applyChatWallpaper(cfg) {
     const tl = $("timeline");
@@ -2520,6 +2589,7 @@
     if (!tl || !stage) return;
     const path = (cfg.chatWallpaper || "").trim();
     if (!path) {
+      removeVideoWallpaper(stage);
       delete stage.dataset.wpPath;
       tl.classList.remove("has-wallpaper");
       stage.classList.remove("has-wallpaper");
@@ -2537,17 +2607,58 @@
       return;
     }
     ++wallpaperReqToken;
-    const wpUrl = localMediaUrl(path, 1600);
     stage.dataset.wpPath = path;
     stage.style.setProperty("--wp-tint", computeWallpaperTint(cfg));
     tl.classList.add("has-wallpaper");
     stage.classList.add("has-wallpaper");
+    tl.style.removeProperty("background-image");
+
+    if (isVideoWallpaperPath(path)) {
+      removeVideoWallpaper(stage);
+      stage.style.removeProperty("background-image");
+      stage.style.removeProperty("background-size");
+      stage.style.removeProperty("background-position");
+
+      const vid = document.createElement("video");
+      vid.className = "chat-wp-video";
+      vid.autoplay = true;
+      vid.loop = true;
+      vid.muted = true;
+      vid.playsInline = true;
+      vid.disablePictureInPicture = true;
+      vid.preload = "auto";
+      vid.setAttribute("aria-hidden", "true");
+      vid.src = localMediaUrl(path);
+
+      const tint = document.createElement("div");
+      tint.className = "chat-wp-tint";
+      tint.setAttribute("aria-hidden", "true");
+
+      stage.prepend(tint);
+      stage.prepend(vid);
+      if (!document.hidden) {
+        vid.play().catch(() => {});
+      }
+      return;
+    }
+
+    removeVideoWallpaper(stage);
+    const wpUrl = localMediaUrl(path, 1600);
     // Anchor wallpaper to fixed-height .chat-stage so typing bar / reply strip never shifts it
     stage.style.backgroundImage = `linear-gradient(var(--wp-tint), var(--wp-tint)), url("${wpUrl}")`;
     stage.style.backgroundSize = "cover";
     stage.style.backgroundPosition = "center";
-    tl.style.removeProperty("background-image");
   }
+
+  document.addEventListener("visibilitychange", () => {
+    const vid = document.querySelector(".chat-stage > video.chat-wp-video");
+    if (!vid) return;
+    if (document.hidden) {
+      vid.pause();
+    } else {
+      vid.play().catch(() => {});
+    }
+  });
 
   function applyThemeColorVars(cfg) {
     const root = document.documentElement;
@@ -6500,7 +6611,7 @@
     $("soundVolumeVal").textContent = (cfg.soundVolume || 75) + "%";
     const wp = (cfg.chatWallpaper || "").trim();
     if ($("wallpaperDesc")) {
-      $("wallpaperDesc").textContent = wp ? wp.split(/[\\/]/).pop() : "Use any local image as your chat background";
+      $("wallpaperDesc").textContent = wp ? wp.split(/[\\/]/).pop() : "Use any local image or MP4/WebM video as your chat background";
     }
     if ($("wallpaperDimRange")) {
       const dim = cfg.wallpaperDim ?? 55;

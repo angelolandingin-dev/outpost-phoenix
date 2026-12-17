@@ -4974,8 +4974,10 @@ func (a *App) PickWallpaper() (string, error) {
 		return "", fmt.Errorf("window not ready")
 	}
 	return runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
-		Title: "Select chat wallpaper image",
+		Title: "Select chat wallpaper image or video",
 		Filters: []runtime.FileFilter{
+			{DisplayName: "Images & Videos (*.png;*.jpg;*.jpeg;*.webp;*.gif;*.mp4;*.webm)", Pattern: "*.png;*.jpg;*.jpeg;*.webp;*.gif;*.mp4;*.webm"},
+			{DisplayName: "Videos (*.mp4;*.webm)", Pattern: "*.mp4;*.webm"},
 			{DisplayName: "Images (*.png;*.jpg;*.jpeg;*.webp;*.gif)", Pattern: "*.png;*.jpg;*.jpeg;*.webp;*.gif"},
 		},
 	})
