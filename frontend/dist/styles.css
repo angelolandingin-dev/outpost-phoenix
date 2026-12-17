@@ -2281,6 +2281,11 @@ body.resizing-panels * {
   position: relative;
 }
 
+.msg-group:hover,
+.msg-group:focus-within {
+  z-index: 20;
+}
+
 .msg-group.tight {
   margin-top: var(--msg-tight);
 }
@@ -2364,6 +2369,7 @@ body.resizing-panels * {
 }
 
 .bubble-row {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -2807,21 +2813,42 @@ body.resizing-panels * {
   z-index: 60;
 }
 
-/* Hover Action Pill */
+/* Hover Action Pill — floats over top corner of bubble without shifting layout */
 .msg-actions {
+  position: absolute;
+  top: -15px;
+  right: 10px;
+  z-index: 25;
   display: flex;
   align-items: center;
   gap: 2px;
-  padding: 2px 4px;
-  border-radius: 9px;
+  padding: 3px 5px;
+  border-radius: 10px;
   background: var(--bg-elevated);
-  border: 1px solid var(--border);
-  box-shadow: var(--shadow-sm);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-md);
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.12s ease;
   user-select: none;
-  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.msg-group.outgoing .msg-actions {
+  right: auto;
+  left: 10px;
+}
+
+.msg-actions.align-start,
+.msg-group.outgoing .msg-actions.align-start {
+  left: 8px;
+  right: auto;
+}
+
+.msg-actions.align-end,
+.msg-group.outgoing .msg-actions.align-end {
+  right: 8px;
+  left: auto;
 }
 
 .msg-group:hover .msg-actions,
@@ -2870,6 +2897,14 @@ html[data-style="thread"] .msg-group.outgoing .msg-col {
 }
 html[data-style="thread"] .msg-group.outgoing .bubble-row {
   flex-direction: row;
+}
+html[data-style="thread"] .msg-group.outgoing .msg-actions {
+  left: auto;
+  right: 10px;
+}
+html[data-style="thread"] .msg-group.outgoing .msg-actions.align-start {
+  left: 8px;
+  right: auto;
 }
 html[data-style="thread"] .msg-col {
   max-width: calc(100% - 48px);
