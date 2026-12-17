@@ -2859,18 +2859,19 @@ body.resizing-panels * {
 
 .msg-actions.corner-float,
 .msg-group.outgoing .msg-actions.corner-float {
-  top: -15px;
+  top: auto;
+  bottom: -14px;
   transform: none;
 }
 
 .msg-actions.corner-float {
   left: auto;
-  right: 10px;
+  right: 8px;
 }
 
 .msg-group.outgoing .msg-actions.corner-float {
   right: auto;
-  left: 10px;
+  left: 8px;
 }
 
 .msg-actions.corner-float::before {
@@ -2934,7 +2935,7 @@ html[data-style="thread"] .msg-group.outgoing .msg-actions::before {
 }
 html[data-style="thread"] .msg-group.outgoing .msg-actions.corner-float {
   left: auto;
-  right: 10px;
+  right: 8px;
 }
 html[data-style="thread"] .msg-col {
   max-width: calc(100% - 48px);
