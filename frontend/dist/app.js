@@ -7921,12 +7921,16 @@
       row.insertAdjacentHTML("beforeend", buildMsgActionsHTML(m, freshKey, group.classList.contains("tight")));
       const actionsEl = row.querySelector(".msg-actions");
       if (actionsEl) {
-        const bubbleEl = row.querySelector(".bubble");
-        const availW = bubbleEl ? bubbleEl.offsetWidth : row.offsetWidth;
-        if (availW < actionsEl.offsetWidth + 20) {
-          const isThread = document.documentElement.getAttribute("data-style") === "thread";
-          const isOutgoingRight = group.classList.contains("outgoing") && !isThread;
-          actionsEl.classList.add(isOutgoingRight ? "align-end" : "align-start");
+        const tlRect = timelineEl.getBoundingClientRect();
+        const rowRect = row.getBoundingClientRect();
+        const actW = actionsEl.offsetWidth;
+        const isThread = document.documentElement.getAttribute("data-style") === "thread";
+        const isOutgoingRight = group.classList.contains("outgoing") && !isThread;
+        const fitsBeside = isOutgoingRight
+          ? (rowRect.left - actW - 14 >= tlRect.left)
+          : (rowRect.right + actW + 14 <= tlRect.right);
+        if (!fitsBeside) {
+          actionsEl.classList.add("corner-float");
         }
       }
       hoveredMsgGroup = group;
