@@ -243,26 +243,81 @@
     return clean.slice(0, 2).toUpperCase();
   }
 
+  const avatarBlobCache = new Map();
+  const missingImagePaths = new Set();
+
+  function localMediaUrl(filePath, maxWidth = 0) {
+    const p = String(filePath || "").trim();
+    if (!p) return "";
+    return `/om-media?p=${encodeURIComponent(p)}${maxWidth > 0 ? `&w=${maxWidth}` : ""}`;
+  }
+
+  function toAvatarBlobUrl(url) {
+    if (!url || !String(url).startsWith("data:")) return url || "";
+    const existing = avatarBlobCache.get(url);
+    if (existing) return existing;
+    const blobUrl = dataUrlToBlobUrl(url);
+    if (blobUrl && blobUrl !== url) {
+      avatarBlobCache.set(url, blobUrl);
+      return blobUrl;
+    }
+    return url;
+  }
+
+  function normalizeAvatarBlobUrls(contacts, rooms) {
+    for (const c of contacts || []) {
+      if (c && c.avatarUrl && String(c.avatarUrl).startsWith("data:")) {
+        c.avatarUrl = toAvatarBlobUrl(c.avatarUrl);
+      }
+    }
+    for (const r of rooms || []) {
+      if (r && r.avatarUrl && String(r.avatarUrl).startsWith("data:")) {
+        r.avatarUrl = toAvatarBlobUrl(r.avatarUrl);
+      }
+    }
+  }
+
+  function releaseDetachedImages(container) {
+    if (!container) return;
+    const imgs = container.querySelectorAll("img.img-preview, img.insp-media-thumb");
+    for (const img of imgs) {
+      img.onload = null;
+      img.onerror = null;
+      img.removeAttribute("src");
+    }
+  }
+
+  const MD_FILE_CACHE_MAX = 40;
+  function mdFileCacheSet(key, val) {
+    if (state.mdCache.has(key)) state.mdCache.delete(key);
+    state.mdCache.set(key, val);
+    if (state.mdCache.size > MD_FILE_CACHE_MAX) {
+      const oldest = state.mdCache.keys().next().value;
+      if (oldest !== undefined) state.mdCache.delete(oldest);
+    }
+  }
+
   function getContactAvatar(name) {
     if (!name) return "";
     const low = String(name).trim().toLowerCase();
     const c = state.contacts.find((u) => (u.displayName || "").trim().toLowerCase() === low);
-    return (c && c.avatarUrl) ? c.avatarUrl : "";
+    return (c && c.avatarUrl) ? toAvatarBlobUrl(c.avatarUrl) : "";
   }
 
   function getRoomAvatar(name) {
     if (!name) return "";
     const low = String(name).trim().toLowerCase();
     const r = (state.chatrooms || []).find((x) => (x.name || "").trim().toLowerCase() === low);
-    return (r && r.avatarUrl) ? r.avatarUrl : "";
+    return (r && r.avatarUrl) ? toAvatarBlobUrl(r.avatarUrl) : "";
   }
 
   function avatarInner(name, isRoom = false, explicitUrl = "") {
-    const url = explicitUrl || (isRoom ? getRoomAvatar(name) : getContactAvatar(name));
+    const rawUrl = explicitUrl || (isRoom ? getRoomAvatar(name) : getContactAvatar(name));
+    const url = rawUrl ? toAvatarBlobUrl(rawUrl) : "";
     if (!url && isRoom) return ICONS.hash;
     if (url) {
       const fb = esc(initials(name)).replace(/'/g, "\\'");
-      return `<img src="${esc(url)}" alt="" loading="lazy" onerror="this.replaceWith(document.createTextNode('${fb}'))" />`;
+      return `<img src="${esc(url)}" alt="" loading="lazy" decoding="async" onerror="this.replaceWith(document.createTextNode('${fb}'))" />`;
     }
     return esc(initials(name));
   }
@@ -2434,29 +2489,21 @@
       tl.style.removeProperty("background-position");
       return;
     }
-    // Always update the CSS tint variable immediately without touching the base64 background-image
     stage.style.setProperty("--wp-tint", computeWallpaperTint(cfg));
     if (stage.dataset.wpPath === path && stage.classList.contains("has-wallpaper")) {
       return;
     }
-    const token = ++wallpaperReqToken;
-    try {
-      let dataUrl = state.imageCache.get(path);
-      if (dataUrl === undefined) {
-        const raw = await api()?.GetImageDataURL?.(path);
-        if (raw) dataUrl = setImageCache(path, raw);
-      }
-      if (token !== wallpaperReqToken || !dataUrl) return;
-      stage.dataset.wpPath = path;
-      stage.style.setProperty("--wp-tint", computeWallpaperTint(cfg));
-      tl.classList.add("has-wallpaper");
-      stage.classList.add("has-wallpaper");
-      // Anchor wallpaper to fixed-height .chat-stage so typing bar / reply strip never shifts it
-      stage.style.backgroundImage = `linear-gradient(var(--wp-tint), var(--wp-tint)), url("${dataUrl}")`;
-      stage.style.backgroundSize = "cover";
-      stage.style.backgroundPosition = "center";
-      tl.style.removeProperty("background-image");
-    } catch (_) {}
+    ++wallpaperReqToken;
+    const wpUrl = localMediaUrl(path, 1920);
+    stage.dataset.wpPath = path;
+    stage.style.setProperty("--wp-tint", computeWallpaperTint(cfg));
+    tl.classList.add("has-wallpaper");
+    stage.classList.add("has-wallpaper");
+    // Anchor wallpaper to fixed-height .chat-stage so typing bar / reply strip never shifts it
+    stage.style.backgroundImage = `linear-gradient(var(--wp-tint), var(--wp-tint)), url("${wpUrl}")`;
+    stage.style.backgroundSize = "cover";
+    stage.style.backgroundPosition = "center";
+    tl.style.removeProperty("background-image");
   }
 
   function applyThemeColorVars(cfg) {
@@ -3453,26 +3500,7 @@
   }
 
   async function hydrateInspectorMedia() {
-    const imgs = document.querySelectorAll("#inspectorBody img.insp-media-thumb[data-img-path]");
-    for (const img of imgs) {
-      if (img.src) continue;
-      const p = img.dataset.imgPath;
-      if (!p) continue;
-      if (state.imageCache.has(p)) {
-        const cached = state.imageCache.get(p);
-        if (cached) img.src = cached;
-        else img.closest(".insp-media-tile")?.remove();
-        continue;
-      }
-      try {
-        const url = await api().GetImageDataURL(p);
-        state.imageCache.set(p, url);
-        img.src = url;
-      } catch (_) {
-        state.imageCache.set(p, "");
-        img.closest(".insp-media-tile")?.remove();
-      }
-    }
+    // Inspector thumbnails stream directly via /om-media?p=...&w=240 with loading="lazy".
   }
 
   function getFileTypeIconMeta(fileName) {
@@ -3745,7 +3773,7 @@
             const fname = cleanDisplayFileName(m.fileName || (m.filePath ? m.filePath.split(/[\\/]/).pop() : "Image"));
             return `
               <button class="insp-media-tile" data-insp-img="${esc(m.filePath)}" data-insp-img-name="${esc(fname)}" title="${esc(fname)} · ${esc(formatShortStamp(m.date, m.time))}">
-                <img class="insp-media-thumb" data-img-path="${esc(m.filePath)}" alt="${esc(fname)}" />
+                <img class="insp-media-thumb" data-img-path="${esc(m.filePath)}" src="${esc(localMediaUrl(m.filePath, 240))}" alt="${esc(fname)}" loading="lazy" decoding="async" />
               </button>`;
           })
           .join("") + `</div>`;
@@ -3871,8 +3899,8 @@
     }
 
     panel.dataset.inspTotal = String(filteredCount);
+    releaseDetachedImages(panel);
     panel.innerHTML = html;
-    if (state.inspectorTab === "media") hydrateInspectorMedia();
   }
 
   function renderInspector() {
@@ -4144,13 +4172,11 @@
     if (m.isFile || m.filePath) {
       const fname = m.fileName || (m.filePath ? m.filePath.split(/[\\/]/).pop() : "Attachment");
       const imgSource = m.filePath || (isImagePath(fname) ? fname : "");
-      if (state.config.showInlineImages && imgSource && isImagePath(imgSource)) {
-        const cachedImg = state.imageCache.get(imgSource);
-        const imgSrcAttr = cachedImg ? ` src="${esc(cachedImg)}"` : "";
+      if (state.config.showInlineImages && imgSource && isImagePath(imgSource) && !missingImagePaths.has(imgSource)) {
         const imgDimAttr = Number(m.imgWidth) > 0 && Number(m.imgHeight) > 0 ? ` width="${m.imgWidth}" height="${m.imgHeight}"` : "";
         fileHtml += `
           <div class="img-preview-wrap" data-lightbox-path="${esc(imgSource)}" data-lightbox-name="${esc(fname)}" title="Click to enlarge">
-            <img class="img-preview" data-img-path="${esc(imgSource)}" alt="${esc(fname)}"${imgSrcAttr}${imgDimAttr} />
+            <img class="img-preview" data-img-path="${esc(imgSource)}" src="${esc(localMediaUrl(imgSource, 720))}" alt="${esc(fname)}" loading="lazy" decoding="async"${imgDimAttr} />
           </div>`;
       }
       const fStatus = getFileTransferStatus(m);
@@ -4422,6 +4448,7 @@
     }
     parts.push("</div>");
 
+    releaseDetachedImages(tl);
     tl.innerHTML = parts.join("");
     if (wasAtBottom) {
       state.pinBottom = true;
@@ -4465,59 +4492,7 @@
   }
 
   async function hydrateInlineImages() {
-    const imgs = document.querySelectorAll("img.img-preview[data-img-path]");
-    const toFetch = [];
-    for (const img of imgs) {
-      if (img.src) continue;
-      const p = img.dataset.imgPath;
-      if (!p) continue;
-      const pinAfterLoad = () => {
-        if (state.pinBottom) scrollToBottom(false);
-      };
-      const onImgFail = () => {
-        setImageCache(p, "");
-        img.closest(".img-preview-wrap")?.remove();
-      };
-      if (state.imageCache.has(p)) {
-        const cached = state.imageCache.get(p);
-        if (cached) {
-          img.onload = pinAfterLoad;
-          img.onerror = onImgFail;
-          img.src = cached;
-          pinAfterLoad();
-        } else {
-          img.closest(".img-preview-wrap")?.remove();
-        }
-        continue;
-      }
-      toFetch.push({ img, p, pinAfterLoad, onImgFail });
-    }
-    // Fetch uncached timeline images with bounded concurrency instead of serially
-    const CONCURRENCY = 4;
-    let fetchCursor = 0;
-    const workers = Array.from({ length: Math.min(CONCURRENCY, toFetch.length) }, async () => {
-      while (fetchCursor < toFetch.length) {
-        const { img, p, pinAfterLoad, onImgFail } = toFetch[fetchCursor++];
-        try {
-          let url = state.imageCache.get(p);
-          if (url === undefined) {
-            const raw = await api().GetImageDataURL(p);
-            url = raw ? setImageCache(p, raw) : setImageCache(p, "");
-          }
-          if (!url) {
-            onImgFail();
-            continue;
-          }
-          img.onload = pinAfterLoad;
-          img.onerror = onImgFail;
-          img.src = url;
-          pinAfterLoad();
-        } catch (_) {
-          onImgFail();
-        }
-      }
-    });
-    await Promise.all(workers);
+    // Inline chat previews stream directly via /om-media?p=...&w=720 with loading="lazy".
   }
 
   let mdHydrateToken = 0;
@@ -4536,12 +4511,13 @@
       let rawText;
       if (state.mdCache.has(p)) {
         rawText = state.mdCache.get(p);
+        mdFileCacheSet(p, rawText);
       } else {
         try {
           rawText = await api().GetTextFileContent(p);
-          state.mdCache.set(p, rawText);
+          mdFileCacheSet(p, rawText);
         } catch (err) {
-          state.mdCache.set(p, "");
+          mdFileCacheSet(p, "");
           if (token !== mdHydrateToken) return;
           bodyEl.innerHTML = `<span style="color:var(--text-3)">${esc(String(err).replace(/^Error:\s*/i, "") || "Preview unavailable")}</span>`;
           continue;
@@ -4580,11 +4556,11 @@
   }
 
   function openLightbox(filePath, fileName) {
-    const src = state.imageCache.get(filePath);
-    if (!src) {
-      api()?.OpenFile(filePath).catch(() => {});
+    if (!filePath || missingImagePaths.has(filePath)) {
+      if (filePath) api()?.OpenFile(filePath).catch(() => {});
       return;
     }
+    const src = localMediaUrl(filePath);
     state.lightboxPath = filePath;
     if (window.OutpostPhotoViewer) {
       window.OutpostPhotoViewer.open(src, fileName || "Image Preview");
@@ -4759,7 +4735,14 @@
     renderRecentTabs();
   }
 
+  let convoSwitchRaf = 0;
+  let pendingConvoSwitch = null;
+
   function selectConversation(key, jumpMsgId = "", jumpMsgKey = "") {
+    if (!key) return;
+    if (state.activeConvo === key && !jumpMsgId && !jumpMsgKey) {
+      return;
+    }
     if (state.activeConvo && state.activeConvo !== key) {
       saveDraftForConvo(state.activeConvo);
       sendTypingState(false);
@@ -4783,11 +4766,21 @@
     $("typingBar").classList.add("hidden");
     restoreDraftForConvo(key);
     renderSidebar();
-    renderTimeline(!jumpMsgId && !jumpMsgKey);
     sendReadReceiptsForConvo(key);
-    if (jumpMsgId || jumpMsgKey) {
-      setTimeout(() => jumpToMessage(jumpMsgId, jumpMsgKey), 40);
-    }
+
+    // Coalesce rapid tab switching to at most one timeline DOM rebuild per frame.
+    pendingConvoSwitch = { key, jumpMsgId, jumpMsgKey };
+    if (convoSwitchRaf) cancelAnimationFrame(convoSwitchRaf);
+    convoSwitchRaf = requestAnimationFrame(() => {
+      convoSwitchRaf = 0;
+      const req = pendingConvoSwitch;
+      pendingConvoSwitch = null;
+      if (!req || state.activeConvo !== req.key) return;
+      renderTimeline(!req.jumpMsgId && !req.jumpMsgKey);
+      if (req.jumpMsgId || req.jumpMsgKey) {
+        setTimeout(() => jumpToMessage(req.jumpMsgId, req.jumpMsgKey), 40);
+      }
+    });
   }
 
   function setReplyTarget(m) {
@@ -7041,12 +7034,13 @@
     $("railNav").onclick = (e) => {
       const btn = e.target.closest(".rail-btn[data-tab]");
       if (!btn) return;
-      state.tab = btn.dataset.tab;
+      const nextTab = btn.dataset.tab;
+      if (state.tab === nextTab) return;
+      state.tab = nextTab;
       document.querySelectorAll("#railNav .rail-btn").forEach((b) =>
         b.classList.toggle("active", b === btn)
       );
       renderSidebar();
-      renderTimeline(true);
     };
 
     $("unreadOnlyBtn").onclick = () => {
@@ -7620,7 +7614,7 @@
         if (raw === undefined) {
           try {
             raw = await api().GetTextFileContent(p);
-            state.mdCache.set(p, raw);
+            mdFileCacheSet(p, raw);
           } catch (err) {
             showToast(String(err).replace(/^Error:\s*/i, ""), "error");
             return;
@@ -7638,6 +7632,35 @@
     };
 
     const timelineEl = $("timeline");
+    let imgPinRaf = 0;
+    timelineEl.addEventListener("load", (e) => {
+      if (e.target && e.target.classList?.contains("img-preview") && state.pinBottom) {
+        if (!imgPinRaf) {
+          imgPinRaf = requestAnimationFrame(() => {
+            imgPinRaf = 0;
+            if (state.pinBottom) scrollToBottom(false);
+          });
+        }
+      }
+    }, true);
+    timelineEl.addEventListener("error", (e) => {
+      const img = e.target;
+      if (img && img.classList?.contains("img-preview")) {
+        const p = img.dataset.imgPath;
+        if (p) missingImagePaths.add(p);
+        img.closest(".img-preview-wrap")?.remove();
+      }
+    }, true);
+    if ($("inspectorBody")) {
+      $("inspectorBody").addEventListener("error", (e) => {
+        const img = e.target;
+        if (img && img.classList?.contains("insp-media-thumb")) {
+          const p = img.dataset.imgPath;
+          if (p) missingImagePaths.add(p);
+          img.closest(".insp-media-tile")?.remove();
+        }
+      }, true);
+    }
     timelineEl.addEventListener("mouseover", (e) => {
       const chip = e.target.closest(".reaction-chip");
       if (chip) {
@@ -9010,6 +9033,7 @@
     state.messages = data.messages || [];
     state.contacts = data.contacts || [];
     state.chatrooms = data.chatrooms || [];
+    normalizeAvatarBlobUrls(state.contacts, state.chatrooms);
     state.presets = data.presets || [];
     state.profiles = data.profiles || [];
     state.availableMonths = data.availableMonths || [];
@@ -9072,8 +9096,14 @@
           }
         }
         if (changed) {
-          if (cur.filePath) state.imageCache.delete(cur.filePath);
-          if (cur.fileName) state.imageCache.delete(cur.fileName);
+          if (cur.filePath) {
+            state.imageCache.delete(cur.filePath);
+            missingImagePaths.delete(cur.filePath);
+          }
+          if (cur.fileName) {
+            state.imageCache.delete(cur.fileName);
+            missingImagePaths.delete(cur.fileName);
+          }
           renderSidebar();
           if (state.activeConvo === messageConvoKey(cur)) renderTimeline(false);
         }
@@ -9193,6 +9223,7 @@
       if (!dir) return;
       if (dir.contacts) state.contacts = dir.contacts;
       if (dir.chatrooms) state.chatrooms = dir.chatrooms;
+      normalizeAvatarBlobUrls(state.contacts, state.chatrooms);
       renderStatus();
       renderSidebar();
       renderHeader();
