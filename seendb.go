@@ -10,12 +10,35 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// Group seen engine: append-only store beside the official databases.
+// Legacy local group-seen store beside the official databases.
 //
-// Official OMLog chat tables keep only seen_date (one bullet); a per-reader
-// list exists only in the mail format. This separate DB records who displayed
-// each room message so Outpost can show "Seen by ..." without writing reader
-// lists into the official OMLog tables.
+// The official Output Messenger server does not relay group read receipts, so
+// older builds cached readers here. Outpost Server now provides server-backed
+// per-reader room receipts (live push + cmd89 sync + readusers backlog attr),
+// which are persisted in OMLog.db3's readusers column instead. This engine is
+// retained only to merge any pre-existing outpost_seen.db3 data on load.
+
+// mergeReadUsersList merges comma-separated reader display names without
+// duplicates, preserving first-seen order.
+func mergeReadUsersList(existing, extra string) string {
+	seen := map[string]bool{}
+	var out []string
+	for _, list := range []string{existing, extra} {
+		for _, part := range strings.Split(list, ",") {
+			part = strings.TrimSpace(part)
+			if part == "" || strings.Contains(part, "@") {
+				continue
+			}
+			key := strings.ToLower(part)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, part)
+		}
+	}
+	return strings.Join(out, ", ")
+}
 
 func seenDBPath(profileDir string) string {
 	return filepath.Join(profileDir, "outpost_seen.db3")
