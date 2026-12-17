@@ -180,6 +180,7 @@
     mdModalPath: "",
     pendingNewInView: 0,
     pinBottom: true,
+    timelineWindow: 60,
     lightboxPath: "",
     paletteItems: [],
     paletteIndex: 0,
@@ -243,8 +244,27 @@
     return clean.slice(0, 2).toUpperCase();
   }
 
+  const TIMELINE_WINDOW_INIT = 60;
+  const TIMELINE_WINDOW_STEP = 60;
+
   const avatarBlobCache = new Map();
+  const contactAvatarMap = new Map();
+  const roomAvatarMap = new Map();
   const missingImagePaths = new Set();
+
+  function avatarFingerprint(str) {
+    const s = String(str || "");
+    const len = s.length;
+    let h1 = 2166136261 >>> 0;
+    let h2 = 5381 >>> 0;
+    const step = Math.max(1, Math.floor(len / 256));
+    for (let i = 0; i < len; i += step) {
+      const ch = s.charCodeAt(i);
+      h1 = Math.imul(h1 ^ ch, 16777619) >>> 0;
+      h2 = (((h2 << 5) + h2) ^ ch) >>> 0;
+    }
+    return `${len}:${h1.toString(36)}:${h2.toString(36)}:${s.slice(0, 24)}:${s.slice(-16)}`;
+  }
 
   function localMediaUrl(filePath, maxWidth = 0) {
     const p = String(filePath || "").trim();
@@ -254,26 +274,35 @@
 
   function toAvatarBlobUrl(url) {
     if (!url || !String(url).startsWith("data:")) return url || "";
-    const existing = avatarBlobCache.get(url);
+    const fp = avatarFingerprint(url);
+    const existing = avatarBlobCache.get(fp);
     if (existing) return existing;
     const blobUrl = dataUrlToBlobUrl(url);
     if (blobUrl && blobUrl !== url) {
-      avatarBlobCache.set(url, blobUrl);
+      avatarBlobCache.set(fp, blobUrl);
       return blobUrl;
     }
     return url;
   }
 
   function normalizeAvatarBlobUrls(contacts, rooms) {
+    contactAvatarMap.clear();
+    roomAvatarMap.clear();
     for (const c of contacts || []) {
-      if (c && c.avatarUrl && String(c.avatarUrl).startsWith("data:")) {
+      if (!c) continue;
+      if (c.avatarUrl && String(c.avatarUrl).startsWith("data:")) {
         c.avatarUrl = toAvatarBlobUrl(c.avatarUrl);
       }
+      const key = (c.displayName || "").trim().toLowerCase();
+      if (key && c.avatarUrl) contactAvatarMap.set(key, c.avatarUrl);
     }
     for (const r of rooms || []) {
-      if (r && r.avatarUrl && String(r.avatarUrl).startsWith("data:")) {
+      if (!r) continue;
+      if (r.avatarUrl && String(r.avatarUrl).startsWith("data:")) {
         r.avatarUrl = toAvatarBlobUrl(r.avatarUrl);
       }
+      const key = (r.name || "").trim().toLowerCase();
+      if (key && r.avatarUrl) roomAvatarMap.set(key, r.avatarUrl);
     }
   }
 
@@ -300,15 +329,29 @@
   function getContactAvatar(name) {
     if (!name) return "";
     const low = String(name).trim().toLowerCase();
+    const hit = contactAvatarMap.get(low);
+    if (hit) return hit;
     const c = state.contacts.find((u) => (u.displayName || "").trim().toLowerCase() === low);
-    return (c && c.avatarUrl) ? toAvatarBlobUrl(c.avatarUrl) : "";
+    if (c && c.avatarUrl) {
+      const blob = toAvatarBlobUrl(c.avatarUrl);
+      contactAvatarMap.set(low, blob);
+      return blob;
+    }
+    return "";
   }
 
   function getRoomAvatar(name) {
     if (!name) return "";
     const low = String(name).trim().toLowerCase();
+    const hit = roomAvatarMap.get(low);
+    if (hit) return hit;
     const r = (state.chatrooms || []).find((x) => (x.name || "").trim().toLowerCase() === low);
-    return (r && r.avatarUrl) ? toAvatarBlobUrl(r.avatarUrl) : "";
+    if (r && r.avatarUrl) {
+      const blob = toAvatarBlobUrl(r.avatarUrl);
+      roomAvatarMap.set(low, blob);
+      return blob;
+    }
+    return "";
   }
 
   function avatarInner(name, isRoom = false, explicitUrl = "") {
@@ -2494,7 +2537,7 @@
       return;
     }
     ++wallpaperReqToken;
-    const wpUrl = localMediaUrl(path, 1920);
+    const wpUrl = localMediaUrl(path, 1600);
     stage.dataset.wpPath = path;
     stage.style.setProperty("--wp-tint", computeWallpaperTint(cfg));
     tl.classList.add("has-wallpaper");
@@ -2654,7 +2697,33 @@
     return false;
   }
 
-  function buildConversations() {
+  let convoCache = null;
+  let convoCacheEpoch = 0;
+
+  function invalidateConvoCache() {
+    convoCache = null;
+    convoCacheEpoch++;
+  }
+
+  function buildConversations(forceRebuild = false) {
+    const msgs = state.messages;
+    const lastRef = msgs.length ? msgs[msgs.length - 1] : null;
+    const pinnedRef = state.config.pinnedConvos;
+    const leftRef = state.config.leftRooms;
+    if (
+      !forceRebuild &&
+      convoCache &&
+      convoCache.epoch === convoCacheEpoch &&
+      convoCache.msgs === msgs &&
+      convoCache.msgLen === msgs.length &&
+      convoCache.lastRef === lastRef &&
+      convoCache.contacts === state.contacts &&
+      convoCache.chatrooms === state.chatrooms &&
+      convoCache.pinnedRef === pinnedRef &&
+      convoCache.leftRef === leftRef
+    ) {
+      return convoCache.list;
+    }
     const map = new Map();
     const contactByName = new Map();
     const contactByServerId = new Map();
@@ -2805,18 +2874,33 @@
       }
     }
 
-    return Array.from(map.values()).sort((a, b) => {
+    const list = Array.from(map.values()).sort((a, b) => {
       const pa = isConvoPinned(a.key) ? 1 : 0;
       const pb = isConvoPinned(b.key) ? 1 : 0;
       if (pa !== pb) return pb - pa;
       return b.lastIndex - a.lastIndex;
     });
+    const byKey = new Map();
+    for (const c of list) byKey.set(c.key, c);
+    convoCache = {
+      epoch: convoCacheEpoch,
+      msgs,
+      msgLen: msgs.length,
+      lastRef,
+      contacts: state.contacts,
+      chatrooms: state.chatrooms,
+      pinnedRef,
+      leftRef,
+      list,
+      byKey,
+    };
+    return list;
   }
 
   function getActiveConversationObj() {
     if (!state.activeConvo) return null;
-    const convos = buildConversations();
-    const found = convos.find((c) => c.key === state.activeConvo);
+    buildConversations();
+    const found = convoCache && convoCache.byKey.get(state.activeConvo);
     if (found) return found;
     if (state.activeConvo.startsWith("dm:")) {
       const targetName = state.activeConvo.slice(3);
@@ -3027,7 +3111,7 @@
 
   function renderSidebar() {
     const q = state.search.trim().toLowerCase();
-    const convos = buildConversations();
+    const convos = buildConversations(true);
 
     // Update total unread badge on rail
     let totalUnread = 0;
@@ -4027,12 +4111,52 @@
     return state.messages.filter((m) => messageConvoKey(m) === state.activeConvo);
   }
 
-  function buildMsgByIdMap() {
-    const map = new Map();
-    for (const m of state.messages) {
-      if (m.messageId) map.set(m.messageId, m);
+  let msgByIdCache = { msgs: null, len: -1, lastRef: null, map: new Map(), byKey: new Map() };
+
+  function ensureMsgCaches() {
+    const msgs = state.messages;
+    const lastRef = msgs.length ? msgs[msgs.length - 1] : null;
+    if (msgByIdCache.msgs === msgs && msgByIdCache.len === msgs.length && msgByIdCache.lastRef === lastRef) {
+      return msgByIdCache;
     }
-    return map;
+    const map = new Map();
+    const byKey = new Map();
+    for (const m of msgs) {
+      if (m.messageId) map.set(m.messageId, m);
+      byKey.set(`${m.table}:${m.logId}`, m);
+    }
+    msgByIdCache = { msgs, len: msgs.length, lastRef, map, byKey };
+    return msgByIdCache;
+  }
+
+  function buildMsgByIdMap() {
+    return ensureMsgCaches().map;
+  }
+
+  function getMessageByKey(freshKey) {
+    if (!freshKey) return null;
+    return ensureMsgCaches().byKey.get(freshKey) || null;
+  }
+
+  function buildMsgActionsHTML(m, freshKey, sameSender) {
+    const { body: text } = parseMessageEnvelope(m);
+    const dupFileLabel = Boolean((m.isFile || m.filePath) && m.fileName && text.trim() === m.fileName.trim());
+    const displayText = dupFileLabel ? "" : text;
+    const clock = formatClock(m.time);
+    return `<div class="msg-actions">
+      ${sameSender ? `<span class="hover-time">${esc(clock)}</span>` : ""}
+      ${m.messageId ? `<button class="mini-action" data-react-open="${esc(freshKey)}" title="Add reaction">${ICONS.smile}</button>` : ""}
+      <button class="mini-action" data-reply-key="${esc(freshKey)}" title="Quote reply">${ICONS.reply}</button>
+      ${!m.isOutgoing && m.messageId
+        ? (m.isAcknowledged
+            ? `<button class="mini-action acked" disabled title="Acknowledged">${ICONS.ack}</button>`
+            : `<button class="mini-action" data-ack-key="${esc(freshKey)}" title="Acknowledge message">${ICONS.ack}</button>`)
+        : ""}
+      ${!displayText && !(m.fileDescription && m.fileDescription.trim()) && m.filePath
+        ? `<button class="mini-action" data-copy-file="${esc(m.filePath)}" data-copy-fallback="${esc(m.fileName || "")}" title="Copy file">${ICONS.copy}</button>`
+        : `<button class="mini-action" data-copy="${esc(displayText || (m.fileDescription || "").replace(/&lt;/g, "<").replace(/&gt;/g, ">") || text || m.fileName)}" title="Copy text">${ICONS.copy}</button>`}
+      <button class="mini-action" data-more-key="${esc(freshKey)}" title="More actions" aria-label="More message actions">${ICONS.more}</button>
+    </div>`;
   }
 
   function renderMessageHTML(m, idx, prev, msgById, next = null) {
@@ -4176,7 +4300,7 @@
         const imgDimAttr = Number(m.imgWidth) > 0 && Number(m.imgHeight) > 0 ? ` width="${m.imgWidth}" height="${m.imgHeight}"` : "";
         fileHtml += `
           <div class="img-preview-wrap" data-lightbox-path="${esc(imgSource)}" data-lightbox-name="${esc(fname)}" title="Click to enlarge">
-            <img class="img-preview" data-img-path="${esc(imgSource)}" src="${esc(localMediaUrl(imgSource, 720))}" alt="${esc(fname)}" loading="lazy" decoding="async"${imgDimAttr} />
+            <img class="img-preview" data-img-path="${esc(imgSource)}" src="${esc(localMediaUrl(imgSource, 560))}" alt="${esc(fname)}" loading="lazy" decoding="async"${imgDimAttr} />
           </div>`;
       }
       const fStatus = getFileTransferStatus(m);
@@ -4276,20 +4400,6 @@
               ${isDeleted ? "" : ackFooterHtml}
             </div>
             ${isDeleted ? "" : sideFlagsHtml}
-            ${isDeleted ? "" : `<div class="msg-actions">
-              ${sameSender ? `<span class="hover-time">${esc(clock)}</span>` : ""}
-              ${m.messageId ? `<button class="mini-action" data-react-open="${esc(freshKey)}" title="Add reaction">${ICONS.smile}</button>` : ""}
-              <button class="mini-action" data-reply-key="${esc(freshKey)}" title="Quote reply">${ICONS.reply}</button>
-              ${!m.isOutgoing && m.messageId
-                ? (m.isAcknowledged
-                    ? `<button class="mini-action acked" disabled title="Acknowledged">${ICONS.ack}</button>`
-                    : `<button class="mini-action" data-ack-key="${esc(freshKey)}" title="Acknowledge message">${ICONS.ack}</button>`)
-                : ""}
-              ${!displayText && !(m.fileDescription && m.fileDescription.trim()) && m.filePath
-                ? `<button class="mini-action" data-copy-file="${esc(m.filePath)}" data-copy-fallback="${esc(m.fileName || "")}" title="Copy file">${ICONS.copy}</button>`
-                : `<button class="mini-action" data-copy="${esc(displayText || (m.fileDescription || "").replace(/&lt;/g, "<").replace(/&gt;/g, ">") || text || m.fileName)}" title="Copy text">${ICONS.copy}</button>`}
-              <button class="mini-action" data-more-key="${esc(freshKey)}" title="More actions" aria-label="More message actions">${ICONS.more}</button>
-            </div>`}
           </div>
           ${isDeleted ? "" : reactionsHtml}
           ${statusSubHtml}
@@ -4304,15 +4414,20 @@
     return el.scrollHeight - el.scrollTop - el.clientHeight < 90;
   }
 
+  let programmaticScroll = false;
+
   function scrollToBottom(smooth = false) {
     const el = $("timeline");
     if (!el) return;
+    programmaticScroll = true;
     if (smooth) {
       el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+      requestAnimationFrame(() => { programmaticScroll = false; });
     } else {
       el.scrollTop = el.scrollHeight;
       requestAnimationFrame(() => {
         el.scrollTop = el.scrollHeight;
+        programmaticScroll = false;
       });
     }
     state.pendingNewInView = 0;
@@ -4347,7 +4462,19 @@
     if (state.chatSearchIdx < 0) state.chatSearchIdx = 0;
     $("chatSearchCount").textContent = `${state.chatSearchIdx + 1} / ${matches.length}`;
     const hitKey = matches[state.chatSearchIdx];
-    const el = document.querySelector(`.msg-group[data-msg-key="${CSS.escape(hitKey)}"]`);
+    let el = document.querySelector(`.msg-group[data-msg-key="${CSS.escape(hitKey)}"]`);
+    if (!el) {
+      const targetIdx = visible.findIndex((m) => `${m.table}:${m.logId}` === hitKey);
+      if (targetIdx >= 0) {
+        const needed = visible.length - targetIdx + 30;
+        if (needed > (state.timelineWindow || TIMELINE_WINDOW_INIT)) {
+          state.timelineWindow = needed;
+          renderTimeline(false);
+          return;
+        }
+      }
+      el = document.querySelector(`.msg-group[data-msg-key="${CSS.escape(hitKey)}"]`);
+    }
     if (el) {
       el.classList.add("search-hit");
       if (jumpToCurrent) el.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -4392,8 +4519,17 @@
     }
   }
 
+  let hoveredMsgGroup = null;
+  function clearHoveredMsgActions() {
+    if (hoveredMsgGroup) {
+      hoveredMsgGroup.querySelector(".msg-actions")?.remove();
+      hoveredMsgGroup = null;
+    }
+  }
+
   function renderTimeline(forceScrollBottom = false) {
     hideReactionPopover();
+    clearHoveredMsgActions();
     renderHeader();
     const tl = $("timeline");
     const prevScrollTop = tl.scrollTop;
@@ -4415,9 +4551,10 @@
       }
     }
 
-    const visible = getVisibleMessages();
+    const allVisible = getVisibleMessages();
 
     if (!state.activeConvo) {
+      releaseDetachedImages(tl);
       tl.innerHTML = `
         <div class="empty-state">
           <h3>No conversation selected</h3>
@@ -4426,7 +4563,8 @@
       return;
     }
 
-    if (!visible.length) {
+    if (!allVisible.length) {
+      releaseDetachedImages(tl);
       tl.innerHTML = `
         <div class="empty-state">
           <h3>No messages here yet</h3>
@@ -4435,19 +4573,26 @@
       return;
     }
 
+    const windowLimit = Math.max(TIMELINE_WINDOW_INIT, state.timelineWindow || TIMELINE_WINDOW_INIT);
+    const startIdx = allVisible.length > windowLimit ? allVisible.length - windowLimit : 0;
+    const visible = startIdx > 0 ? allVisible.slice(startIdx) : allVisible;
+
     const msgById = buildMsgByIdMap();
     const parts = ['<div class="timeline-inner">'];
-    if (state.loadedMonths.length < state.availableMonths.length) {
+    if (startIdx > 0) {
+      parts.push(`<div class="load-older-inline"><button id="inlineShowEarlierBtn">Show earlier messages (${startIdx} more)</button></div>`);
+    } else if (state.loadedMonths.length < state.availableMonths.length) {
       parts.push(`<div class="load-older-inline"><button id="inlineLoadOlderBtn">Show previous messages</button></div>`);
     }
-    let prev = null;
+    let prev = startIdx > 0 ? allVisible[startIdx - 1] : null;
     for (let i = 0; i < visible.length; i++) {
       const next = i + 1 < visible.length ? visible[i + 1] : null;
-      parts.push(renderMessageHTML(visible[i], i, prev, msgById, next));
+      parts.push(renderMessageHTML(visible[i], startIdx + i, prev, msgById, next));
       prev = visible[i];
     }
     parts.push("</div>");
 
+    programmaticScroll = true;
     releaseDetachedImages(tl);
     tl.innerHTML = parts.join("");
     if (wasAtBottom) {
@@ -4466,6 +4611,7 @@
       } else {
         tl.scrollTop = prevScrollTop;
       }
+      requestAnimationFrame(() => { programmaticScroll = false; });
     }
     hydrateInlineImages();
     hydrateMarkdownPreviews();
@@ -4540,6 +4686,20 @@
     }
   }
 
+  function expandTimelineWindow() {
+    const tl = $("timeline");
+    const allVisible = getVisibleMessages();
+    const curLimit = Math.max(TIMELINE_WINDOW_INIT, state.timelineWindow || TIMELINE_WINDOW_INIT);
+    if (allVisible.length <= curLimit) return false;
+    const prevHeight = tl.scrollHeight;
+    const prevTop = tl.scrollTop;
+    state.timelineWindow = curLimit + TIMELINE_WINDOW_STEP;
+    renderTimeline(false);
+    const delta = tl.scrollHeight - prevHeight;
+    if (delta > 0) tl.scrollTop = prevTop + delta;
+    return true;
+  }
+
   function jumpToMessage(msgId, msgKey) {
     let el = null;
     if (msgId) {
@@ -4547,6 +4707,21 @@
     }
     if (!el && msgKey) {
       el = document.querySelector(`.msg-group[data-msg-key="${CSS.escape(msgKey)}"]`);
+    }
+    if (!el) {
+      const allVisible = getVisibleMessages();
+      const targetIdx = allVisible.findIndex((m) =>
+        (msgId && m.messageId === msgId) || (msgKey && `${m.table}:${m.logId}` === msgKey)
+      );
+      if (targetIdx >= 0) {
+        const needed = allVisible.length - targetIdx + 30;
+        if (needed > (state.timelineWindow || TIMELINE_WINDOW_INIT)) {
+          state.timelineWindow = needed;
+          renderTimeline(false);
+        }
+        if (msgId) el = document.querySelector(`.msg-group[data-msg-id="${CSS.escape(msgId)}"]`);
+        if (!el && msgKey) el = document.querySelector(`.msg-group[data-msg-key="${CSS.escape(msgKey)}"]`);
+      }
     }
     if (!el) return;
     el.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -4693,16 +4868,26 @@
   }
   setInterval(pruneIdleRecentTabs, 5 * 60 * 1000);
 
+  let recentSaveTimer = 0;
+
+  function scheduleSaveRecentConfig() {
+    if (recentSaveTimer) clearTimeout(recentSaveTimer);
+    recentSaveTimer = setTimeout(() => {
+      recentSaveTimer = 0;
+      api()?.SaveConfig?.(state.config).catch(() => {});
+    }, 350);
+  }
+
   function touchRecentConvo(key, bringToFrontIfNew = true, moveToFrontOnAction = false) {
-    if (!key) return;
+    if (!key) return false;
     recentTabLastUsed.set(key, Date.now());
     const prev = Array.isArray(state.config.recentConvos) ? state.config.recentConvos : [];
     const alreadyIn = prev.includes(key);
     if (alreadyIn && !moveToFrontOnAction) {
       // Viewing an already-open tab keeps its current position so tabs don't jump under the cursor
-      return;
+      return false;
     }
-    if (!alreadyIn && !bringToFrontIfNew) return;
+    if (!alreadyIn && !bringToFrontIfNew) return false;
     let next = [key, ...prev.filter((x) => x !== key)];
     if (next.length > RECENT_TABS_MAX) {
       // Evict the least-recently-used inactive tab (never the newly active/updated one at index 0)
@@ -4723,7 +4908,31 @@
       }
     }
     state.config.recentConvos = next;
-    api()?.SaveConfig?.(state.config).catch(() => {});
+    scheduleSaveRecentConfig();
+    return true;
+  }
+
+  function updateActiveSelectionInSidebar(prevKey, nextKey) {
+    const list = $("convoList");
+    if (list) {
+      if (prevKey) {
+        const oldRow = list.querySelector(`.convo-row.active`);
+        if (oldRow) oldRow.classList.remove("active");
+      }
+      if (nextKey) {
+        const newRow = list.querySelector(`.convo-row[data-convo="${CSS.escape(nextKey)}"]`);
+        if (newRow) newRow.classList.add("active");
+      }
+    }
+    const rList = $("recentTabsList");
+    if (rList) {
+      const oldTab = rList.querySelector(`.recent-tab.active`);
+      if (oldTab) oldTab.classList.remove("active");
+      if (nextKey) {
+        const newTab = rList.querySelector(`.recent-tab[data-rtab="${CSS.escape(nextKey)}"]`);
+        if (newTab) newTab.classList.add("active");
+      }
+    }
   }
 
   function closeRecentTab(key) {
@@ -4731,27 +4940,44 @@
     const prev = Array.isArray(state.config.recentConvos) ? state.config.recentConvos : [];
     const next = prev.filter((x) => x !== key);
     state.config.recentConvos = next;
-    api()?.SaveConfig?.(state.config).catch(() => {});
+    scheduleSaveRecentConfig();
     renderRecentTabs();
   }
 
   let convoSwitchRaf = 0;
+  let convoSwitchTimer = 0;
   let pendingConvoSwitch = null;
+  let lastConvoSwitchAt = 0;
+
+  function flushPendingConvoSwitch() {
+    convoSwitchRaf = 0;
+    convoSwitchTimer = 0;
+    const req = pendingConvoSwitch;
+    pendingConvoSwitch = null;
+    if (!req || state.activeConvo !== req.key) return;
+    renderTimeline(!req.jumpMsgId && !req.jumpMsgKey);
+    if (req.jumpMsgId || req.jumpMsgKey) {
+      setTimeout(() => jumpToMessage(req.jumpMsgId, req.jumpMsgKey), 40);
+    }
+  }
 
   function selectConversation(key, jumpMsgId = "", jumpMsgKey = "") {
     if (!key) return;
     if (state.activeConvo === key && !jumpMsgId && !jumpMsgKey) {
       return;
     }
-    if (state.activeConvo && state.activeConvo !== key) {
-      saveDraftForConvo(state.activeConvo);
+    const prevKey = state.activeConvo;
+    if (prevKey && prevKey !== key) {
+      saveDraftForConvo(prevKey);
       sendTypingState(false);
       state.inspectorSearch = "";
       state.inspectorLimit = 48;
+      state.timelineWindow = TIMELINE_WINDOW_INIT;
     }
     state.activeConvo = key;
-    touchRecentConvo(key);
-    state.unreadByConvo.delete(key);
+    const recentChanged = touchRecentConvo(key);
+    const hadUnread = (state.unreadByConvo.get(key) || 0) > 0;
+    if (hadUnread) state.unreadByConvo.delete(key);
     const notifStack = $("notifStack");
     if (notifStack && key) {
       const normKey = String(key).trim().toLowerCase();
@@ -4765,22 +4991,33 @@
     clearTimeout(state.typingTimer);
     $("typingBar").classList.add("hidden");
     restoreDraftForConvo(key);
-    renderSidebar();
+
+    if (hadUnread) {
+      renderSidebar();
+    } else {
+      updateActiveSelectionInSidebar(prevKey, key);
+      if (recentChanged) renderRecentTabs();
+    }
+    renderHeader();
     sendReadReceiptsForConvo(key);
 
-    // Coalesce rapid tab switching to at most one timeline DOM rebuild per frame.
+    // Normal clicks render on the next animation frame (~16ms); rapid tab-switch
+    // spam (<180ms between clicks) settles for 75ms so throwaway chats are not
+    // parsed into DOM or decoded as images.
+    const now = performance.now();
+    const isRapid = now - lastConvoSwitchAt < 180;
+    lastConvoSwitchAt = now;
     pendingConvoSwitch = { key, jumpMsgId, jumpMsgKey };
-    if (convoSwitchRaf) cancelAnimationFrame(convoSwitchRaf);
-    convoSwitchRaf = requestAnimationFrame(() => {
-      convoSwitchRaf = 0;
-      const req = pendingConvoSwitch;
-      pendingConvoSwitch = null;
-      if (!req || state.activeConvo !== req.key) return;
-      renderTimeline(!req.jumpMsgId && !req.jumpMsgKey);
-      if (req.jumpMsgId || req.jumpMsgKey) {
-        setTimeout(() => jumpToMessage(req.jumpMsgId, req.jumpMsgKey), 40);
-      }
-    });
+    if (convoSwitchRaf) { cancelAnimationFrame(convoSwitchRaf); convoSwitchRaf = 0; }
+    if (convoSwitchTimer) { clearTimeout(convoSwitchTimer); convoSwitchTimer = 0; }
+    if (isRapid && !jumpMsgId && !jumpMsgKey) {
+      convoSwitchTimer = setTimeout(() => {
+        convoSwitchTimer = 0;
+        convoSwitchRaf = requestAnimationFrame(flushPendingConvoSwitch);
+      }, 75);
+    } else {
+      convoSwitchRaf = requestAnimationFrame(flushPendingConvoSwitch);
+    }
   }
 
   function setReplyTarget(m) {
@@ -7417,6 +7654,7 @@
       renderSidebar();
     };
 
+    let timelineExpandLock = false;
     $("timeline").addEventListener("scroll", () => {
       const el = $("timeline");
       const near = isNearBottom();
@@ -7431,11 +7669,22 @@
             : "Jump to latest";
         $("jumpBottomBtn").classList.remove("hidden");
       }
-    });
+      if (!programmaticScroll && !state.pinBottom && !timelineExpandLock && el.scrollHeight > el.clientHeight + 200 && el.scrollTop > 0 && el.scrollTop < 120 && el.querySelector("#inlineShowEarlierBtn")) {
+        timelineExpandLock = true;
+        requestAnimationFrame(() => {
+          expandTimelineWindow();
+          timelineExpandLock = false;
+        });
+      }
+    }, { passive: true });
 
     $("jumpBottomBtn").onclick = () => scrollToBottom(true);
 
     $("timeline").onclick = async (e) => {
+      if (e.target.closest("#inlineShowEarlierBtn")) {
+        expandTimelineWindow();
+        return;
+      }
       if (e.target.closest("#inlineLoadOlderBtn")) {
         const btn = e.target.closest("#inlineLoadOlderBtn");
         const tl = $("timeline");
@@ -7661,7 +7910,20 @@
         }
       }, true);
     }
+    const mountHoveredMsgActions = (group) => {
+      if (group === hoveredMsgGroup) return;
+      clearHoveredMsgActions();
+      if (!group || group.querySelector(".bubble.is-deleted")) return;
+      const freshKey = group.dataset.msgKey;
+      const m = getMessageByKey(freshKey);
+      const row = group.querySelector(".bubble-row");
+      if (!m || !row || isDeletedMessage(m)) return;
+      row.insertAdjacentHTML("beforeend", buildMsgActionsHTML(m, freshKey, group.classList.contains("tight")));
+      hoveredMsgGroup = group;
+    };
     timelineEl.addEventListener("mouseover", (e) => {
+      const group = e.target.closest(".msg-group[data-msg-key]");
+      if (group) mountHoveredMsgActions(group);
       const chip = e.target.closest(".reaction-chip");
       if (chip) {
         if (chip !== activeReactionChip) showReactionPopover(chip);
@@ -7669,8 +7931,13 @@
         hideReactionPopover();
       }
     });
-    timelineEl.addEventListener("mouseleave", hideReactionPopover);
+    timelineEl.addEventListener("mouseleave", () => {
+      clearHoveredMsgActions();
+      hideReactionPopover();
+    });
     timelineEl.addEventListener("focusin", (e) => {
+      const group = e.target.closest(".msg-group[data-msg-key]");
+      if (group) mountHoveredMsgActions(group);
       const chip = e.target.closest(".reaction-chip");
       if (chip) showReactionPopover(chip);
     });
@@ -9034,6 +9301,7 @@
     state.contacts = data.contacts || [];
     state.chatrooms = data.chatrooms || [];
     normalizeAvatarBlobUrls(state.contacts, state.chatrooms);
+    invalidateConvoCache();
     state.presets = data.presets || [];
     state.profiles = data.profiles || [];
     state.availableMonths = data.availableMonths || [];
@@ -9224,6 +9492,7 @@
       if (dir.contacts) state.contacts = dir.contacts;
       if (dir.chatrooms) state.chatrooms = dir.chatrooms;
       normalizeAvatarBlobUrls(state.contacts, state.chatrooms);
+      invalidateConvoCache();
       renderStatus();
       renderSidebar();
       renderHeader();
