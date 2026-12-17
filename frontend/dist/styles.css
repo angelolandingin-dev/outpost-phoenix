@@ -5552,16 +5552,17 @@ html[data-theme="sakura"] .md-code-block {
   transition: opacity 0.16s ease;
 }
 
-/* Wallpaper & custom background readability pills */
+/* Wallpaper & custom background readability pills.
+ * Avoid per-message backdrop-filter here: hundreds of scrolling pills with
+ * backdrop-filter spawn hundreds of GPU compositor surfaces in WebView2. */
 .timeline.has-wallpaper .msg-meta {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  background: color-mix(in srgb, var(--bg-surface) 84%, transparent);
-  backdrop-filter: blur(8px);
+  background: color-mix(in srgb, var(--bg-surface) 92%, transparent);
   padding: 2px 9px;
   border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--border-strong) 70%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border-strong) 72%, transparent);
   color: var(--text-1);
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.14);
 }
@@ -5569,11 +5570,10 @@ html[data-theme="sakura"] .md-code-block {
 .timeline.has-wallpaper .msg-status-sub {
   display: inline-flex;
   align-items: center;
-  background: color-mix(in srgb, var(--bg-surface) 86%, transparent);
-  backdrop-filter: blur(8px);
+  background: color-mix(in srgb, var(--bg-surface) 92%, transparent);
   padding: 2px 8px;
   border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--border-strong) 70%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border-strong) 72%, transparent);
   color: var(--text-1);
   font-weight: 560;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.14);
@@ -5595,9 +5595,8 @@ html[data-theme="sakura"] .md-code-block {
 }
 
 .timeline.has-wallpaper .day-divider span {
-  background: color-mix(in srgb, var(--bg-surface) 88%, transparent);
-  backdrop-filter: blur(8px);
-  border: 1px solid color-mix(in srgb, var(--border-strong) 70%, transparent);
+  background: color-mix(in srgb, var(--bg-surface) 93%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border-strong) 72%, transparent);
   color: var(--text-1);
 }
 
