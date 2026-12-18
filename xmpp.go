@@ -3907,6 +3907,7 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 			return
 		}
 	}
+	stampMarkOfTheWeb(outPath)
 
 	logFileRxLine("BS DONE out=%s written=%d enc=%v", outPath, written, isEncrypted)
 	now := time.Now()

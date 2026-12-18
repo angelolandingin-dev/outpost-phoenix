@@ -223,10 +223,10 @@ func omProfileBaseDirs() []string {
 
 func profilePhotoCandidates(base, photoKey string) []string {
 	key := strings.TrimSpace(photoKey)
-	if key == "" {
+	if !isSafePhotoKey(key) {
 		return nil
 	}
-	return []string{
+	raw := []string{
 		filepath.Join(base, "Small", key),
 		filepath.Join(base, "Small", key+".jpg"),
 		filepath.Join(base, "Small", key+".png"),
@@ -236,6 +236,13 @@ func profilePhotoCandidates(base, photoKey string) []string {
 		filepath.Join(base, "Big", key+".jpg"),
 		filepath.Join(base, "Big", key+".png"),
 	}
+	out := make([]string, 0, len(raw))
+	for _, p := range raw {
+		if isWithinDir(base, p) {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 func profilePhotoFileExists(photoKey string) bool {
@@ -255,32 +262,38 @@ func profilePhotoFileExists(photoKey string) bool {
 
 func writeOMProfilePhoto(profileDir string, serverUserID int64, photoKey string, data []byte) {
 	key := strings.TrimSpace(photoKey)
-	if key == "" || len(data) == 0 {
+	if !isSafePhotoKey(key) || len(data) == 0 {
 		return
 	}
 	midJPEG, smallJPEG := resizeProfileVariants(data)
 	for _, base := range omProfileBaseDirs() {
 		smallDir := filepath.Join(base, "Small")
 		bigDir := filepath.Join(base, "Big")
+		bigTarget := filepath.Join(bigDir, key+".jpg")
+		midTarget := filepath.Join(base, key)
+		smallTarget := filepath.Join(smallDir, key)
+		if !isWithinDir(bigDir, bigTarget) || !isWithinDir(base, midTarget) || !isWithinDir(smallDir, smallTarget) {
+			continue
+		}
 		if err := os.MkdirAll(smallDir, 0o755); err != nil {
 			continue
 		}
 		if err := os.MkdirAll(bigDir, 0o755); err != nil {
 			continue
 		}
-		if err := os.WriteFile(filepath.Join(bigDir, key+".jpg"), data, 0o644); err != nil {
+		if err := os.WriteFile(bigTarget, data, 0o644); err != nil {
 			continue
 		}
 		mid := midJPEG
 		if mid == nil {
 			mid = data
 		}
-		_ = os.WriteFile(filepath.Join(base, key), mid, 0o644)
+		_ = os.WriteFile(midTarget, mid, 0o644)
 		small := smallJPEG
 		if small == nil {
 			small = mid
 		}
-		_ = os.WriteFile(filepath.Join(smallDir, key), small, 0o644)
+		_ = os.WriteFile(smallTarget, small, 0o644)
 		break
 	}
 	if serverUserID > 0 && strings.TrimSpace(profileDir) != "" {
@@ -403,9 +416,12 @@ func repairProfileSmallThumbs() {
 
 func removeOMProfilePhoto(profileDir string, serverUserID int64, photoKey string) {
 	key := strings.TrimSpace(photoKey)
-	if key != "" {
-		for _, base := range omProfileBaseDirs() {
-			for _, p := range profilePhotoCandidates(base, key) {
+	if !isSafePhotoKey(key) {
+		return
+	}
+	for _, base := range omProfileBaseDirs() {
+		for _, p := range profilePhotoCandidates(base, key) {
+			if isWithinDir(base, p) {
 				_ = os.Remove(p)
 			}
 		}

@@ -413,9 +413,8 @@ func fetchReleaseSHA256Sums(ctx context.Context, client *http.Client, sumsURL, a
 }
 
 func downloadAndApplyUpdate(ctx context.Context, downloadURL string, beforeExit func()) error {
-	if !strings.HasPrefix(downloadURL, "https://github.com/") &&
-		!strings.HasPrefix(downloadURL, "https://objects.githubusercontent.com/") {
-		return errors.New("refusing to download update from untrusted host")
+	if err := validatePinnedUpdateURL(downloadURL); err != nil {
+		return err
 	}
 
 	exePath, err := os.Executable()
@@ -429,7 +428,7 @@ func downloadAndApplyUpdate(ctx context.Context, downloadURL string, beforeExit 
 	}
 	req.Header.Set("User-Agent", fmt.Sprintf("OutpostPhoenix/%s", AppVersion))
 
-	client := &http.Client{Timeout: 5 * time.Minute}
+	client := newPinnedUpdateHTTPClient(5 * time.Minute)
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("download failed: %w", err)
@@ -438,6 +437,9 @@ func downloadAndApplyUpdate(ctx context.Context, downloadURL string, beforeExit 
 
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("download returned HTTP %d", resp.StatusCode)
+	}
+	if resp.ContentLength > maxUpdateDownloadBytes {
+		return fmt.Errorf("update download exceeds %d MB limit", maxUpdateDownloadBytes/(1024*1024))
 	}
 
 	newPath := exePath + ".new"
@@ -458,6 +460,11 @@ func downloadAndApplyUpdate(ctx context.Context, downloadURL string, beforeExit 
 	for {
 		n, readErr := resp.Body.Read(buf)
 		if n > 0 {
+			if downloaded+int64(n) > maxUpdateDownloadBytes {
+				out.Close()
+				_ = os.Remove(newPath)
+				return fmt.Errorf("update download exceeds %d MB limit", maxUpdateDownloadBytes/(1024*1024))
+			}
 			if _, writeErr := out.Write(buf[:n]); writeErr != nil {
 				out.Close()
 				_ = os.Remove(newPath)
