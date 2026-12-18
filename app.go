@@ -583,6 +583,10 @@ func (a *App) loadLocalHistory() {
 	a.mu.Unlock()
 }
 
+func loginNeedsHistoryReload(hadMessages bool, profileDir, prevUsername, username string) bool {
+	return !hadMessages || strings.TrimSpace(profileDir) == "" || !strings.EqualFold(prevUsername, username)
+}
+
 func (a *App) Login(host string, port int, username, password string, remember bool) (BootstrapData, error) {
 	host = strings.TrimSpace(host)
 	username = strings.TrimSpace(username)
@@ -609,6 +613,7 @@ func (a *App) Login(host string, port int, username, password string, remember b
 		initDisplayName = a.meta.SelfName
 	}
 	initProfileDir := a.profileDir
+	hadMessages := len(a.messages) > 0
 	a.mu.Unlock()
 	if old != nil {
 		old.Close()
@@ -618,6 +623,10 @@ func (a *App) Login(host string, port int, username, password string, remember b
 			initProfileDir = resolved
 		}
 	}
+	// Decide before dialing: callbacks can append a live message while the
+	// handshake runs, and a logout clears a.messages. If that made the check
+	// depend on post-dial state, the OMLog history on disk would be skipped.
+	needHistoryReload := loginNeedsHistoryReload(hadMessages, initProfileDir, prevUsername, username)
 
 	client, err := DialAndLoginXMPP(XMPPCredentials{
 		Host:       host,
@@ -712,7 +721,6 @@ func (a *App) Login(host string, port int, username, password string, remember b
 	}
 	a.status.PersonalMessage = a.config.PersonalMessage
 	a.status.ServerAddr = fmt.Sprintf("%s:%d", host, port)
-	needHistoryReload := len(a.messages) == 0 || a.profileDir == "" || !strings.EqualFold(prevUsername, username)
 	monthCount := a.monthsToLoad
 	cfgCopy := a.config
 	authCopy := a.auth
