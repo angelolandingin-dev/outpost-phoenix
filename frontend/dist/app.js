@@ -9897,6 +9897,12 @@
 
     document.addEventListener("mouseover", (e) => {
       const pill = e.target.closest?.(".seen-pill");
+      if (!pill) return;
+      if (e.relatedTarget && pill.contains(e.relatedTarget)) return;
+      showSeenReadersPopover(pill);
+    });
+    document.addEventListener("click", (e) => {
+      const pill = e.target.closest?.(".seen-pill");
       if (pill) showSeenReadersPopover(pill);
     });
     document.addEventListener("mouseout", (e) => {
