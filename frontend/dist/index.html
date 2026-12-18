@@ -166,6 +166,11 @@
 
     <!-- 3. Focused Chat Canvas -->
     <main class="chat-pane">
+      <div class="recent-tabs-bar hidden" id="recentTabsBar" aria-label="Recently opened chats">
+        <div class="recent-tabs-scroll" id="recentTabsList" role="tablist"></div>
+        <button type="button" class="recent-tabs-clear hidden" id="clearRecentTabsBtn" title="Close all recent tabs">Clear</button>
+      </div>
+
       <header class="chat-header">
         <div class="chat-header-info" id="chatHeaderInfo" title="View profile">
           <div class="header-avatar-wrap">
@@ -208,11 +213,6 @@
           </div>
         </div>
       </header>
-
-      <div class="recent-tabs-bar hidden" id="recentTabsBar" aria-label="Recently opened chats">
-        <div class="recent-tabs-scroll" id="recentTabsList"></div>
-        <button type="button" class="recent-tabs-clear hidden" id="clearRecentTabsBtn" title="Close all recent tabs">Clear</button>
-      </div>
 
       <div class="chat-workspace">
         <div class="chat-stage">
