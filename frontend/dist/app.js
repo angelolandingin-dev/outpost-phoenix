@@ -5032,14 +5032,14 @@
         const sc = !c.isRoom ? statusClass(c.status) : "";
         const avHtml = avatarInner(c.title, c.isRoom, c.avatarUrl);
         return `
-          <div class="recent-tab ${active}" role="button" tabindex="0" data-rtab="${esc(c.key)}" title="${esc(c.title)}">
+          <div class="recent-tab ${active}" role="tab" aria-selected="${active ? "true" : "false"}" tabindex="0" data-rtab="${esc(c.key)}" title="${esc(c.title)}">
             <span class="recent-tab-av-wrap">
               <span class="recent-tab-av" style="color:${fg};background:${bg};">${avHtml}</span>
               ${sc ? `<span class="recent-tab-dot ${sc}"></span>` : ""}
             </span>
             <span class="recent-tab-name">${esc(c.title)}</span>
             ${unread > 0 ? `<span class="recent-tab-unread">${unread > 99 ? "99+" : unread}</span>` : ""}
-            <span class="recent-tab-close" data-rtab-close="${esc(c.key)}" role="button" aria-label="Close tab">✕</span>
+            <span class="recent-tab-close" data-rtab-close="${esc(c.key)}" role="button" aria-label="Close tab"><svg width="10" height="10" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.75 2.75L9.25 9.25M9.25 2.75L2.75 9.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></span>
           </div>`;
       })
       .join("");
@@ -5130,10 +5130,16 @@
     const rList = $("recentTabsList");
     if (rList) {
       const oldTab = rList.querySelector(`.recent-tab.active`);
-      if (oldTab) oldTab.classList.remove("active");
+      if (oldTab) {
+        oldTab.classList.remove("active");
+        oldTab.setAttribute("aria-selected", "false");
+      }
       if (nextKey) {
         const newTab = rList.querySelector(`.recent-tab[data-rtab="${CSS.escape(nextKey)}"]`);
-        if (newTab) newTab.classList.add("active");
+        if (newTab) {
+          newTab.classList.add("active");
+          newTab.setAttribute("aria-selected", "true");
+        }
       }
     }
   }
