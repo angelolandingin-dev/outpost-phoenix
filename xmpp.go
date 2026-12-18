@@ -513,6 +513,15 @@ func DialAndLoginXMPP(creds XMPPCredentials, cb XMPPCallbacks) (*XMPPClient, err
 	return c, nil
 }
 
+func allowInsecurePlaintext() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("OUTPOST_ALLOW_INSECURE_PLAINTEXT"))) {
+	case "1", "true", "yes":
+		return true
+	default:
+		return false
+	}
+}
+
 func (c *XMPPClient) openStream() error {
 	hdr := fmt.Sprintf(
 		`<stream:stream to='%s' xmlns='jabber:client' xmlns:stream='http://etherx.jabber.org/streams' version='1.0'>`,
@@ -534,9 +543,12 @@ func (c *XMPPClient) handshake(user, password string) error {
 	if err != nil {
 		return fmt.Errorf("server greeting failed: %w", err)
 	}
-	if features["starttls"] && features["register"] {
-		// Output Messenger negotiates STARTTLS before SASL when the server offers
-		// both register and starttls (OM.Client.XMPPClient.SendFeatures).
+	if !features["starttls"] {
+		if !allowInsecurePlaintext() {
+			return errors.New("server does not offer STARTTLS; refusing to send credentials in plaintext")
+		}
+	} else {
+		// Negotiate STARTTLS whenever offered; never fall back to plaintext AUTH.
 		if err := c.sendRaw(`<starttls xmlns='urn:ietf:params:xml:ns:xmpp-tls'/>`); err != nil {
 			return fmt.Errorf("starttls send failed: %w", err)
 		}

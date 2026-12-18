@@ -242,18 +242,34 @@ func loadConfig() AppConfig {
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return defaultConfig()
 	}
+	if cfg.SavedPassword != "" {
+		plain, err := unprotectSecret(cfg.SavedPassword)
+		if err != nil {
+			cfg.SavedPassword = ""
+		} else {
+			cfg.SavedPassword = plain
+		}
+	}
 	normalizeConfig(&cfg)
 	return cfg
 }
 
 func saveConfigFile(cfg AppConfig) error {
 	p := configFilePath()
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(cfg, "", "  ")
+	diskCfg := cfg
+	if diskCfg.SavedPassword != "" {
+		encrypted, err := protectSecret(diskCfg.SavedPassword)
+		if err != nil {
+			return err
+		}
+		diskCfg.SavedPassword = encrypted
+	}
+	data, err := json.MarshalIndent(diskCfg, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(p, data, 0o644)
+	return os.WriteFile(p, data, 0o600)
 }
