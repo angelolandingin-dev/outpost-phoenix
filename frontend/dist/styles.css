@@ -3512,6 +3512,7 @@ html[data-style="thread"] .msg-group:hover {
   padding: 4px 8px 4px 4px;
   margin-left: -4px;
   transition: background 0.14s ease;
+  --wails-draggable: no-drag;
 }
 
 .chat-header-info.clickable:hover {
@@ -4606,13 +4607,12 @@ html[data-theme="light"] .login-logo .logo-dot {
   max-width: 264px;
   padding: 11px 12px 12px;
   border-radius: 13px;
-  background: color-mix(in srgb, var(--bg-elevated) 96%, transparent);
+  background: var(--bg-elevated);
   border: 1px solid var(--border-strong);
   box-shadow: var(--shadow-md);
-  backdrop-filter: blur(14px);
   pointer-events: none;
   color: var(--text-1);
-  animation: seenPopIn 0.12s ease-out;
+  animation: seenPopIn 0.1s ease-out;
 }
 
 .seen-readers-popover.hidden {
@@ -4622,11 +4622,9 @@ html[data-theme="light"] .login-logo .logo-dot {
 @keyframes seenPopIn {
   from {
     opacity: 0;
-    transform: translateY(4px) scale(0.98);
   }
   to {
     opacity: 1;
-    transform: none;
   }
 }
 
@@ -5842,8 +5840,7 @@ html[data-theme="sakura"] .md-code-block {
 }
 
 .chat-stage.has-wallpaper .typing-bar {
-  background: color-mix(in srgb, var(--bg-surface) 88%, transparent);
-  backdrop-filter: blur(10px);
+  background: color-mix(in srgb, var(--bg-surface) 95%, transparent);
   border-color: color-mix(in srgb, var(--border-strong) 75%, transparent);
   color: var(--text-1);
 }

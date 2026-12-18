@@ -4363,7 +4363,117 @@
     pop.style.visibility = "";
   }
 
-  function renderMessageHTML(m, idx, prev, msgById, next = null) {
+  function computeSeenDisplayState(messages) {
+    const groupSeenByMsg = new Map();
+    const seenAssigned = new Set();
+    let lastOutgoing = null;
+    let lastSeenOutgoing = null;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (!m || !m.isOutgoing) continue;
+      if (!lastOutgoing) lastOutgoing = m;
+      if (m.isChatroom) {
+        const readers = seenReadersList(m.readUsers);
+        if (readers.length) {
+          const latestHere = [];
+          for (const r of readers) {
+            const k = r.toLowerCase();
+            if (!seenAssigned.has(k)) {
+              seenAssigned.add(k);
+              latestHere.push(r);
+            }
+          }
+          if (latestHere.length) {
+            groupSeenByMsg.set(m, latestHere);
+          }
+        }
+      } else if (!lastSeenOutgoing) {
+        if (normalizeSeenDate(m.seenDate) || normalizeSeenDate(m.messageReadDate)) {
+          lastSeenOutgoing = m;
+        }
+      }
+    }
+    return { groupSeenByMsg, lastOutgoing, lastSeenOutgoing };
+  }
+
+  function buildStatusSubHTML(m, seenState) {
+    if (!m || !m.isOutgoing || !seenState) return "";
+    if (m.isChatroom) {
+      const readers = seenState.groupSeenByMsg.get(m) || [];
+      if (readers.length) {
+        return `<div class="msg-status-sub seen seen-pill" role="button" tabindex="0" aria-label="Seen by ${esc(readers.join(", "))}" data-seen-readers="${esc(JSON.stringify(readers))}">${seenByPillHtml(readers)}</div>`;
+      }
+      if (m === seenState.lastOutgoing) {
+        if (m.isDelivered) return `<div class="msg-status-sub delivered" title="Delivered to recipient"><span>✓✓ Delivered</span></div>`;
+        if (m.isServerDelivered) return `<div class="msg-status-sub" title="Sent to server"><span>✓ Sent</span></div>`;
+        return `<div class="msg-status-sub"><span>Sending…</span></div>`;
+      }
+      return "";
+    }
+    if (m === seenState.lastSeenOutgoing) {
+      const seenRaw = normalizeSeenDate(m.seenDate) || normalizeSeenDate(m.messageReadDate);
+      const timePart = seenRaw ? (seenRaw.includes(" ") ? seenRaw.split(" ").pop() : seenRaw) : "";
+      const isMidnightPlaceholder = !timePart || /^00:00(:00)?$/.test(timePart.trim());
+      const seenLabel = isMidnightPlaceholder ? "Seen" : `Seen ${formatClock(timePart) || seenRaw}`;
+      let peerMiniAv = `<span class="st-pill-dot"></span>`;
+      if (m.peerName) {
+        const [pfg, pbg] = hashColor(m.peerName);
+        peerMiniAv = `<span class="seen-mini-av" style="color:${pfg};background:${pbg};">${avatarInner(m.peerName, false)}</span>`;
+      }
+      return `<div class="msg-status-sub seen" title="${esc(`Seen ${seenRaw}`)}">${peerMiniAv}<span>${esc(seenLabel)}</span></div>`;
+    }
+    if (m === seenState.lastOutgoing) {
+      if (m.isDelivered) return `<div class="msg-status-sub delivered" title="Delivered to recipient"><span>✓✓ Delivered</span></div>`;
+      if (m.isServerDelivered) return `<div class="msg-status-sub" title="Sent to server"><span>✓ Sent</span></div>`;
+      return `<div class="msg-status-sub"><span>Sending…</span></div>`;
+    }
+    return "";
+  }
+
+  function syncTimelineSeenIndicators() {
+    const tl = $("timeline");
+    if (!tl || !state.activeConvo) return;
+    const allVisible = getVisibleMessages();
+    if (!allVisible.length) return;
+    const seenState = computeSeenDisplayState(allVisible);
+    const byKey = new Map();
+    for (const m of allVisible) {
+      if (m.isOutgoing) byKey.set(`${m.table}:${m.logId}`, m);
+    }
+    const rows = tl.querySelectorAll(".msg-group.outgoing[data-msg-key]");
+    for (const rowEl of rows) {
+      const m = byKey.get(rowEl.dataset.msgKey);
+      if (!m) continue;
+      const bub = rowEl.querySelector(".bubble");
+      if (bub) {
+        bub.classList.remove("receipt-sending", "receipt-sent", "receipt-delivered", "receipt-seen");
+        const liveSeen = normalizeSeenDate(m.seenDate) || normalizeSeenDate(m.messageReadDate) || (m.isChatroom && m.readUsers);
+        if (liveSeen) bub.classList.add("receipt-seen");
+        else if (m.isDelivered) bub.classList.add("receipt-delivered");
+        else if (m.isServerDelivered) bub.classList.add("receipt-sent");
+        else bub.classList.add("receipt-sending");
+      }
+      const col = rowEl.querySelector(".msg-col");
+      if (!col) continue;
+      const existing = col.querySelector(".msg-status-sub");
+      const nextHtml = buildStatusSubHTML(m, seenState);
+      if (!nextHtml) {
+        if (existing) {
+          if (seenReadersPopover && !seenReadersPopover.classList.contains("hidden")) hideSeenReadersPopover();
+          existing.remove();
+        }
+        continue;
+      }
+      if (existing && existing.outerHTML === nextHtml) continue;
+      const tmp = document.createElement("div");
+      tmp.innerHTML = nextHtml;
+      const nextEl = tmp.firstElementChild;
+      if (existing) existing.replaceWith(nextEl);
+      else col.appendChild(nextEl);
+    }
+  }
+
+  function renderMessageHTML(m, idx, prev, msgById, next = null, seenState = null) {
     const day = formatDayLabel(m.date);
     const prevDay = prev ? formatDayLabel(prev.date) : "";
     const curMin = parseMinutes(m.time);
@@ -4398,15 +4508,7 @@
     let statusSubHtml = "";
     if (m.isOutgoing) {
       const seenRaw = normalizeSeenDate(m.seenDate) || normalizeSeenDate(m.messageReadDate);
-      const nextSameOutgoing =
-        next &&
-        next.isOutgoing &&
-        formatDayLabel(next.date) === day &&
-        parseMinutes(next.time) !== null &&
-        curMin !== null &&
-        Math.abs(parseMinutes(next.time) - curMin) <= 4;
-
-      if (seenRaw) {
+      if (seenRaw || (m.isChatroom && m.readUsers)) {
         receiptCls = "receipt-seen";
       } else if (m.isDelivered) {
         receiptCls = "receipt-delivered";
@@ -4415,32 +4517,7 @@
       } else {
         receiptCls = "receipt-sending";
       }
-
-      // Only show the status subtext on the last message of an outgoing burst
-      if (!nextSameOutgoing) {
-        if (seenRaw || (m.isChatroom && m.readUsers)) {
-          const timePart = seenRaw ? (seenRaw.includes(" ") ? seenRaw.split(" ").pop() : seenRaw) : "";
-          const isMidnightPlaceholder = !timePart || /^00:00(:00)?$/.test(timePart.trim());
-          const readers = seenReadersList(m.readUsers);
-          if (m.isChatroom && readers.length) {
-            statusSubHtml = `<div class="msg-status-sub seen seen-pill" role="button" tabindex="0" aria-label="Seen by ${esc(readers.join(", "))}" data-seen-readers="${esc(JSON.stringify(readers))}">${seenByPillHtml(readers)}</div>`;
-          } else {
-            const seenLabel = isMidnightPlaceholder ? "Seen" : `Seen ${formatClock(timePart) || seenRaw}`;
-            let peerMiniAv = `<span class="st-pill-dot"></span>`;
-            if (!m.isChatroom && m.peerName) {
-              const [pfg, pbg] = hashColor(m.peerName);
-              peerMiniAv = `<span class="seen-mini-av" style="color:${pfg};background:${pbg};">${avatarInner(m.peerName, false)}</span>`;
-            }
-            statusSubHtml = `<div class="msg-status-sub seen" title="${esc(`Seen ${seenRaw}`)}">${peerMiniAv}<span>${esc(seenLabel)}</span></div>`;
-          }
-        } else if (m.isDelivered) {
-          statusSubHtml = `<div class="msg-status-sub delivered" title="Delivered to recipient"><span>✓✓ Delivered</span></div>`;
-        } else if (m.isServerDelivered) {
-          statusSubHtml = `<div class="msg-status-sub" title="Sent to server"><span>✓ Sent</span></div>`;
-        } else {
-          statusSubHtml = `<div class="msg-status-sub"><span>Sending…</span></div>`;
-        }
-      }
+      statusSubHtml = buildStatusSubHTML(m, seenState);
     }
 
     const metaHtml = sameSender
@@ -4781,6 +4858,7 @@
     const visible = startIdx > 0 ? allVisible.slice(startIdx) : allVisible;
 
     const msgById = buildMsgByIdMap();
+    const seenState = computeSeenDisplayState(allVisible);
     const parts = ['<div class="timeline-inner">'];
     if (startIdx > 0) {
       parts.push(`<div class="load-older-inline"><button id="inlineShowEarlierBtn">Show earlier messages (${startIdx} more)</button></div>`);
@@ -4790,7 +4868,7 @@
     let prev = startIdx > 0 ? allVisible[startIdx - 1] : null;
     for (let i = 0; i < visible.length; i++) {
       const next = i + 1 < visible.length ? visible[i + 1] : null;
-      parts.push(renderMessageHTML(visible[i], startIdx + i, prev, msgById, next));
+      parts.push(renderMessageHTML(visible[i], startIdx + i, prev, msgById, next, seenState));
       prev = visible[i];
     }
     parts.push("</div>");
@@ -4829,14 +4907,11 @@
     }
     const visible = getVisibleMessages();
     const prev = visible.length >= 2 ? visible[visible.length - 2] : null;
-    // Remove previous outgoing status subtext when continuing an outgoing burst
-    if (msg.isOutgoing && prev && prev.isOutgoing && prev.date === msg.date) {
-      const prevEl = inner.querySelector(`.msg-group[data-msg-key="${CSS.escape(`${prev.table}:${prev.logId}`)}"] .msg-status-sub`);
-      if (prevEl) prevEl.remove();
-    }
     const msgById = buildMsgByIdMap();
-    const chunk = renderMessageHTML(msg, visible.length - 1, prev, msgById);
+    const seenState = computeSeenDisplayState(visible);
+    const chunk = renderMessageHTML(msg, visible.length - 1, prev, msgById, null, seenState);
     inner.insertAdjacentHTML("beforeend", chunk);
+    if (msg.isOutgoing) syncTimelineSeenIndicators();
     hydrateInlineImages();
   }
 
@@ -7184,7 +7259,6 @@
         if (cur.isRoom) {
           state.inspectorTab = "members";
           state.inspectorOpen = true;
-          $("inspector").classList.remove("hidden");
           renderInspector();
           return;
         }
@@ -9772,51 +9846,10 @@
         }
       }
 
-      // Patch receipt state in-place without re-rendering the entire timeline
-      const rowEl = document.querySelector(`.msg-group[data-msg-id="${CSS.escape(ev.messageId)}"]`);
-      if (!rowEl) return;
-      const bub = rowEl.querySelector(".bubble");
-      if (bub) {
-        bub.classList.remove("receipt-sending", "receipt-sent", "receipt-delivered", "receipt-seen");
-        const liveSeen = normalizeSeenDate(msg.seenDate) || normalizeSeenDate(msg.messageReadDate);
-        if (liveSeen) bub.classList.add("receipt-seen");
-        else if (msg.isDelivered) bub.classList.add("receipt-delivered");
-        else if (msg.isServerDelivered) bub.classList.add("receipt-sent");
-        else bub.classList.add("receipt-sending");
+      // Patch receipt and Messenger-style latest-seen indicators in place
+      if (state.activeConvo && messageConvoKey(msg) === state.activeConvo) {
+        syncTimelineSeenIndicators();
       }
-      const sub = rowEl.querySelector(".msg-status-sub");
-      if (sub) {
-        const seenRaw = normalizeSeenDate(msg.seenDate) || normalizeSeenDate(msg.messageReadDate);
-        const readers = seenReadersList(msg.readUsers);
-        if (msg.isChatroom && readers.length) {
-          applySeenByPill(sub, readers);
-        } else if (seenRaw) {
-          const timePart = seenRaw.includes(" ") ? seenRaw.split(" ").pop() : seenRaw;
-          const seenLabel = /^00:00(:00)?$/.test(timePart.trim()) ? "Seen" : `Seen ${formatClock(timePart) || seenRaw}`;
-          let peerMiniAv = `<span class="st-pill-dot"></span>`;
-          if (!msg.isChatroom && msg.peerName) {
-            const [pfg, pbg] = hashColor(msg.peerName);
-            peerMiniAv = `<span class="seen-mini-av" style="color:${pfg};background:${pbg};">${avatarInner(msg.peerName, false)}</span>`;
-          }
-          sub.className = "msg-status-sub seen";
-          clearSeenPillAttrs(sub);
-          sub.title = `Seen ${seenRaw}`;
-          sub.innerHTML = `${peerMiniAv}<span>${esc(seenLabel)}</span>`;
-        } else if (msg.isDelivered) {
-          sub.className = "msg-status-sub delivered";
-          clearSeenPillAttrs(sub);
-          sub.title = "Delivered to recipient";
-          sub.innerHTML = `<span>✓✓ Delivered</span>`;
-        } else if (msg.isServerDelivered) {
-          sub.className = "msg-status-sub";
-          clearSeenPillAttrs(sub);
-          sub.title = "Sent to server";
-          sub.innerHTML = `<span>✓ Sent</span>`;
-        }
-      }
-      // Fresh outgoing bubbles may have no status sub yet (group sends). Re-render
-      // so the initial-render path builds it, including the "Seen by ..." label.
-      if (!sub) renderTimeline(false);
     });
 
     function renderTypingBar(key, typers) {
