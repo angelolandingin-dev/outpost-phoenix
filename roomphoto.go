@@ -243,7 +243,7 @@ func (a *App) handleRoomListSync(body string, rsid int64) {
 
 	logFileRxLine("ROOMLIST sync entries=%d updates=%d added=%d deleted=%d fetches=%d rsid=%d", len(entries), len(updates), len(addedRooms), len(deletedRooms), len(configFetches), rsid)
 	for _, dr := range deletedRooms {
-		go deleteOMDBChatRoom(profDir, dr.ChatroomID, dr.Key)
+		deleteOMDBChatRoom(profDir, dr.ChatroomID, dr.Key)
 		if dr.PhotoKey != "" {
 			deleteRoomPhotoFiles(profDir, dr.PhotoKey)
 		}
