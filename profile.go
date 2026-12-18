@@ -180,7 +180,11 @@ func encodeProfileJPEG(path string) ([]byte, error) {
 // PreviewImageDataURL returns a downscaled JPEG data URL for an image file,
 // used to preview a picked photo before it is uploaded.
 func (a *App) PreviewImageDataURL(path string) (string, error) {
-	data, err := encodeProfileJPEG(strings.TrimSpace(path))
+	clean := filepath.Clean(strings.TrimSpace(path))
+	if !a.isAllowedLocalPath(clean) {
+		return "", fmt.Errorf("image path not allowed")
+	}
+	data, err := encodeProfileJPEG(clean)
 	if err != nil {
 		return "", err
 	}
@@ -191,12 +195,16 @@ func (a *App) PickProfilePhoto() (string, error) {
 	if a.ctx == nil {
 		return "", fmt.Errorf("window not ready")
 	}
-	return runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
+	picked, err := runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
 		Title: "Choose Profile Picture",
 		Filters: []runtime.FileFilter{
 			{DisplayName: "Images (*.png;*.jpg;*.jpeg)", Pattern: "*.png;*.jpg;*.jpeg"},
 		},
 	})
+	if err == nil && strings.TrimSpace(picked) != "" {
+		a.allowLocalPath(picked)
+	}
+	return picked, err
 }
 
 func (a *App) GetUserProfile(chatKey, displayName string) ProfileData {
@@ -339,8 +347,12 @@ func (a *App) SaveMyProfile(req ProfileUpdateRequest) (SendResult, error) {
 	var photoJPEG []byte
 	var avatarDataURL string
 	if !req.RemovePhoto && strings.TrimSpace(req.PhotoPath) != "" {
+		photoPath := filepath.Clean(strings.TrimSpace(req.PhotoPath))
+		if !a.isAllowedLocalPath(photoPath) {
+			return SendResult{OK: false, Detail: "Profile photo path not allowed"}, fmt.Errorf("profile photo path not allowed")
+		}
 		var err error
-		photoJPEG, err = encodeProfileJPEG(strings.TrimSpace(req.PhotoPath))
+		photoJPEG, err = encodeProfileJPEG(photoPath)
 		if err != nil {
 			return SendResult{OK: false, Detail: err.Error()}, err
 		}

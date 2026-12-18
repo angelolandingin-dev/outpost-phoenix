@@ -32,6 +32,7 @@ func TestLocalMediaHandlerScalesLargeImageAndCaches(t *testing.T) {
 	}
 
 	app := NewApp()
+	app.allowLocalPath(imgPath)
 	h := app.localMediaHandler()
 
 	// Scaled thumbnail request
@@ -82,6 +83,7 @@ func TestLocalMediaHandlerServesVideoRange(t *testing.T) {
 	}
 
 	app := NewApp()
+	app.allowLocalPath(vidPath)
 	h := app.localMediaHandler()
 
 	// Explicit small Range request

@@ -87,6 +87,8 @@ type App struct {
 	livePresenceByUID  map[int64]XMPPPresenceEvent
 	livePresenceByBare map[string]XMPPPresenceEvent
 	outboxMu           sync.Mutex
+	allowedPathsMu     sync.RWMutex
+	allowedPaths       map[string]struct{}
 }
 
 type QueuedMessage struct {
@@ -4299,11 +4301,23 @@ func (a *App) SendMessage(req SendRequest) (SendResult, error) {
 	}
 
 	if mode == "file" {
-		clean := filepath.Clean(strings.TrimSpace(req.FilePath))
-		if _, statErr := os.Stat(clean); statErr != nil {
+		rawFilePath := strings.TrimSpace(req.FilePath)
+		clean := ""
+		if rawFilePath != "" {
+			cand := filepath.Clean(rawFilePath)
+			if a.isAllowedLocalPath(cand) {
+				if info, statErr := os.Stat(cand); statErr == nil && !info.IsDir() {
+					clean = cand
+				}
+			}
+		}
+		if clean == "" {
 			if resolved := a.resolveLocalImagePath(req.FilePath); resolved != "" {
 				clean = resolved
 			}
+		}
+		if clean == "" {
+			return SendResult{OK: false, Detail: "File path not allowed or not found"}, fmt.Errorf("file path not allowed or not found")
 		}
 		ext := strings.ToLower(filepath.Ext(clean))
 		if (ext == ".md" || ext == ".markdown" || ext == ".txt") && req.Message == "__SEND_MD_CONTENT__" {
@@ -5110,25 +5124,37 @@ func (a *App) PickFileToSend() (string, error) {
 	if a.ctx == nil {
 		return "", fmt.Errorf("window not ready")
 	}
-	return runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
+	picked, err := runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
 		Title: "Select file to send",
 	})
+	if err == nil && strings.TrimSpace(picked) != "" {
+		a.allowLocalPath(picked)
+	}
+	return picked, err
 }
 
 func (a *App) PickFilesToSend() ([]string, error) {
 	if a.ctx == nil {
 		return nil, fmt.Errorf("window not ready")
 	}
-	return runtime.OpenMultipleFilesDialog(a.ctx, runtime.OpenDialogOptions{
+	picked, err := runtime.OpenMultipleFilesDialog(a.ctx, runtime.OpenDialogOptions{
 		Title: "Select files or images to send",
 	})
+	if err == nil {
+		for _, p := range picked {
+			if strings.TrimSpace(p) != "" {
+				a.allowLocalPath(p)
+			}
+		}
+	}
+	return picked, err
 }
 
 func (a *App) PickWallpaper() (string, error) {
 	if a.ctx == nil {
 		return "", fmt.Errorf("window not ready")
 	}
-	return runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
+	picked, err := runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
 		Title: "Select chat wallpaper image or video",
 		Filters: []runtime.FileFilter{
 			{DisplayName: "Images & Videos (*.png;*.jpg;*.jpeg;*.webp;*.gif;*.mp4;*.webm)", Pattern: "*.png;*.jpg;*.jpeg;*.webp;*.gif;*.mp4;*.webm"},
@@ -5136,6 +5162,10 @@ func (a *App) PickWallpaper() (string, error) {
 			{DisplayName: "Images (*.png;*.jpg;*.jpeg;*.webp;*.gif)", Pattern: "*.png;*.jpg;*.jpeg;*.webp;*.gif"},
 		},
 	})
+	if err == nil && strings.TrimSpace(picked) != "" {
+		a.allowLocalPath(picked)
+	}
+	return picked, err
 }
 
 func (a *App) SaveConfig(cfg AppConfig) (AppConfig, error) {
@@ -5156,6 +5186,15 @@ func (a *App) SaveConfig(cfg AppConfig) (AppConfig, error) {
 		cfg.MutedConvos = append([]string{}, a.config.MutedConvos...)
 	}
 	normalizeConfig(&cfg)
+	if wp := strings.TrimSpace(cfg.ChatWallpaper); wp != "" && wp != a.config.ChatWallpaper {
+		prevWP := a.config.ChatWallpaper
+		a.mu.Unlock()
+		allowed := a.isAllowedLocalPath(wp)
+		a.mu.Lock()
+		if !allowed {
+			cfg.ChatWallpaper = prevWP
+		}
+	}
 	prereleaseChanged := cfg.IncludePrereleases != a.config.IncludePrereleases
 	if prereleaseChanged {
 		a.lastUpdate = nil
@@ -5199,21 +5238,50 @@ func (a *App) CheckForUpdates() UpdateInfo {
 	return info
 }
 
-func (a *App) InstallUpdate(downloadURL string) error {
-	return downloadAndApplyUpdate(a.ctx, downloadURL, a.prepareForUpdateExit)
+func (a *App) InstallUpdate(_ string) error {
+	a.mu.RLock()
+	var cached *UpdateInfo
+	if a.lastUpdate != nil {
+		cp := *a.lastUpdate
+		cached = &cp
+	}
+	includePre := a.config.IncludePrereleases
+	a.mu.RUnlock()
+
+	if cached == nil || strings.TrimSpace(cached.DownloadURL) == "" {
+		info := fetchLatestReleaseInfo(includePre)
+		if info.Error != "" {
+			return fmt.Errorf("update check failed: %s", info.Error)
+		}
+		a.mu.Lock()
+		a.lastUpdate = &info
+		a.mu.Unlock()
+		cached = &info
+	}
+	if !cached.HasUpdate || strings.TrimSpace(cached.DownloadURL) == "" {
+		return fmt.Errorf("no verified update available")
+	}
+	return downloadAndApplyUpdate(a.ctx, cached.DownloadURL, a.prepareForUpdateExit)
 }
 
-func (a *App) OpenExternalURL(url string) {
-	if a.ctx != nil && url != "" {
-		runtime.BrowserOpenURL(a.ctx, url)
+func (a *App) OpenExternalURL(rawURL string) {
+	if a.ctx != nil && isAllowedExternalURL(rawURL) {
+		runtime.BrowserOpenURL(a.ctx, strings.TrimSpace(rawURL))
 	}
 }
 
 func (a *App) OpenFile(filePath string) error {
-	if filePath == "" {
+	if strings.TrimSpace(filePath) == "" {
 		return fmt.Errorf("empty file path")
 	}
-	clean := filepath.Clean(filePath)
+	clean := filepath.Clean(strings.TrimSpace(filePath))
+	if !a.isAllowedLocalPath(clean) {
+		if resolved := a.resolveLocalImagePath(filePath); resolved != "" {
+			clean = resolved
+		} else {
+			return fmt.Errorf("file path not allowed")
+		}
+	}
 	if _, err := os.Stat(clean); err != nil {
 		return fmt.Errorf("file not found: %s", clean)
 	}
@@ -5221,17 +5289,32 @@ func (a *App) OpenFile(filePath string) error {
 }
 
 func (a *App) OpenFileLocation(filePath string) error {
-	if filePath == "" {
+	if strings.TrimSpace(filePath) == "" {
 		return fmt.Errorf("empty file path")
 	}
-	return revealLocalFile(filepath.Clean(filePath))
+	clean := filepath.Clean(strings.TrimSpace(filePath))
+	if !a.isAllowedLocalPath(clean) {
+		if resolved := a.resolveLocalImagePath(filePath); resolved != "" {
+			clean = resolved
+		} else {
+			return fmt.Errorf("file path not allowed")
+		}
+	}
+	return revealLocalFile(clean)
 }
 
 func (a *App) CopyFileToClipboard(filePath string) error {
-	if filePath == "" {
+	if strings.TrimSpace(filePath) == "" {
 		return fmt.Errorf("empty file path")
 	}
-	clean := filepath.Clean(filePath)
+	clean := filepath.Clean(strings.TrimSpace(filePath))
+	if !a.isAllowedLocalPath(clean) {
+		if resolved := a.resolveLocalImagePath(filePath); resolved != "" {
+			clean = resolved
+		} else {
+			return fmt.Errorf("file path not allowed")
+		}
+	}
 	if _, err := os.Stat(clean); err != nil {
 		return fmt.Errorf("file not found on disk")
 	}
@@ -5240,12 +5323,14 @@ func (a *App) CopyFileToClipboard(filePath string) error {
 
 func (a *App) resolveLocalImagePath(filePath string) string {
 	raw := strings.TrimSpace(filePath)
-	if raw == "" {
+	if raw == "" || hasControlOrNul(raw) || isUNCPath(raw) {
 		return ""
 	}
 	clean := filepath.Clean(raw)
-	if info, err := os.Stat(clean); err == nil && !info.IsDir() {
-		return clean
+	if a.isAllowedLocalPath(clean) {
+		if info, err := os.Stat(clean); err == nil && !info.IsDir() {
+			return clean
+		}
 	}
 	base := filepath.Base(clean)
 	if base == "" || base == "." || base == string(filepath.Separator) {
@@ -5339,6 +5424,13 @@ func (a *App) GetImageDataURL(filePath string) (string, error) {
 
 func (a *App) GetTextFileContent(path string) (string, error) {
 	clean := filepath.Clean(strings.TrimSpace(path))
+	if !a.isAllowedLocalPath(clean) {
+		if resolved := a.resolveLocalImagePath(path); resolved != "" {
+			clean = resolved
+		} else {
+			return "", fmt.Errorf("file path not allowed")
+		}
+	}
 	info, err := os.Stat(clean)
 	if err != nil {
 		return "", err
@@ -5379,6 +5471,7 @@ func (a *App) SavePastedFile(fileName, dataBase64 string) (string, error) {
 	if err := os.WriteFile(outPath, raw, 0o644); err != nil {
 		return "", err
 	}
+	a.allowLocalPath(outPath)
 	return outPath, nil
 }
 

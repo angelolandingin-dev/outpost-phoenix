@@ -64,6 +64,9 @@ type SendResult struct {
 }
 
 func openLocalFile(cleanPath string) error {
+	if !isSafeExplorerPath(cleanPath) {
+		return fmt.Errorf("refusing to open unsafe file path")
+	}
 	shell32 := syscall.NewLazyDLL("shell32.dll")
 	shellExec := shell32.NewProc("ShellExecuteW")
 	verb, err := syscall.UTF16PtrFromString("open")
@@ -93,6 +96,9 @@ func openLocalFile(cleanPath string) error {
 }
 
 func revealLocalFile(cleanPath string) error {
+	if !isSafeExplorerPath(cleanPath) {
+		return fmt.Errorf("refusing to reveal unsafe file path")
+	}
 	if _, err := os.Stat(cleanPath); err == nil {
 		cmd := exec.Command("explorer.exe")
 		cmd.SysProcAttr = &syscall.SysProcAttr{
@@ -101,12 +107,14 @@ func revealLocalFile(cleanPath string) error {
 		return cmd.Start()
 	}
 	dir := filepath.Dir(cleanPath)
-	if _, err := os.Stat(dir); err == nil {
-		cmd := exec.Command("explorer.exe")
-		cmd.SysProcAttr = &syscall.SysProcAttr{
-			CmdLine: fmt.Sprintf(`explorer.exe "%s"`, dir),
+	if isSafeExplorerPath(dir) {
+		if _, err := os.Stat(dir); err == nil {
+			cmd := exec.Command("explorer.exe")
+			cmd.SysProcAttr = &syscall.SysProcAttr{
+				CmdLine: fmt.Sprintf(`explorer.exe "%s"`, dir),
+			}
+			return cmd.Start()
 		}
-		return cmd.Start()
 	}
 	return fmt.Errorf("file not found on disk: %s", cleanPath)
 }

@@ -136,6 +136,7 @@ func serveVideoMedia(w http.ResponseWriter, r *http.Request, resolved, mime stri
 	}
 	defer f.Close()
 
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Type", mime)
 	w.Header().Set("Accept-Ranges", "bytes")
 	w.Header().Set("Cache-Control", "private, max-age=3600")
@@ -320,6 +321,10 @@ func (a *App) localMediaHandler() http.Handler {
 		}
 
 		etag := fmt.Sprintf(`"%x-%x-%d"`, info.Size(), info.ModTime().UnixNano(), maxDim)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if ext == ".svg" {
+			w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+		}
 		w.Header().Set("ETag", etag)
 		w.Header().Set("Cache-Control", "private, max-age=3600")
 		if r.Header.Get("If-None-Match") == etag {

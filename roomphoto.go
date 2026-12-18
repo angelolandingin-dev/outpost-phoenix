@@ -20,11 +20,14 @@ import (
 
 func loadRoomAvatarDataURL(profileDir, photoKey string) string {
 	key := strings.TrimSpace(photoKey)
-	if key == "" || strings.TrimSpace(profileDir) == "" {
+	if !isSafePhotoKey(key) || strings.TrimSpace(profileDir) == "" {
 		return ""
 	}
 	base := filepath.Join(profileDir, "Chatroom")
 	for _, p := range profilePhotoCandidates(base, key) {
+		if !isWithinDir(base, p) {
+			continue
+		}
 		info, err := os.Stat(p)
 		if err != nil || info.IsDir() || info.Size() == 0 || info.Size() > 512*1024 {
 			continue
@@ -43,23 +46,33 @@ func roomPhotoFileExists(profileDir, photoKey string) bool {
 }
 
 func writeRoomProfilePhoto(profileDir, fileName string, data []byte) {
-	if strings.TrimSpace(profileDir) == "" || strings.TrimSpace(fileName) == "" || len(data) == 0 {
+	fileName = strings.TrimSpace(fileName)
+	if strings.TrimSpace(profileDir) == "" || !isSafePhotoKey(fileName) || len(data) == 0 {
 		return
 	}
 	for _, sub := range []string{"Chatroom", filepath.Join("Chatroom", "Big"), filepath.Join("Chatroom", "Small")} {
 		dir := filepath.Join(profileDir, sub)
+		target := filepath.Join(dir, fileName)
+		if !isWithinDir(dir, target) {
+			continue
+		}
 		_ = os.MkdirAll(dir, 0o755)
-		_ = os.WriteFile(filepath.Join(dir, fileName), data, 0o644)
+		_ = os.WriteFile(target, data, 0o644)
 	}
 }
 
 func deleteRoomPhotoFiles(profileDir, photoKey string) {
 	key := strings.TrimSpace(photoKey)
-	if key == "" || strings.TrimSpace(profileDir) == "" {
+	if !isSafePhotoKey(key) || strings.TrimSpace(profileDir) == "" {
 		return
 	}
 	for _, sub := range []string{"Chatroom", filepath.Join("Chatroom", "Big"), filepath.Join("Chatroom", "Small")} {
-		_ = os.Remove(filepath.Join(profileDir, sub, key))
+		dir := filepath.Join(profileDir, sub)
+		target := filepath.Join(dir, key)
+		if !isWithinDir(dir, target) {
+			continue
+		}
+		_ = os.Remove(target)
 	}
 }
 
@@ -128,6 +141,9 @@ func (a *App) handleRoomListSync(body string, rsid int64) {
 		roomKey := strings.TrimSpace(f[0])
 		updatedDate := strings.TrimSpace(f[1])
 		serverKey := strings.TrimSpace(f[2])
+		if serverKey != "" && !isSafePhotoKey(serverKey) {
+			serverKey = ""
+		}
 		if roomKey == "" {
 			continue
 		}
@@ -290,6 +306,9 @@ func (a *App) handleRoomProfileZip(zipPath string) {
 		}
 		roomKey := strings.TrimSpace(parts[0])
 		photoKey := strings.TrimSpace(parts[1])
+		if !isSafePhotoKey(photoKey) {
+			continue
+		}
 		rc, openErr := f.Open()
 		if openErr != nil {
 			continue
@@ -343,7 +362,7 @@ func (a *App) handleRoomProfileZip(zipPath string) {
 func (a *App) handleRoomPhotoKey(roomBare, photoKey string, rsid int64) {
 	roomBare = strings.TrimSpace(roomBare)
 	photoKey = strings.TrimSpace(photoKey)
-	if roomBare == "" || photoKey == "" {
+	if roomBare == "" || !isSafePhotoKey(photoKey) {
 		return
 	}
 	logFileRxLine("ROOMPHOTO cmd114 room=%s key=%s", roomBare, photoKey)
@@ -643,7 +662,11 @@ func (a *App) UploadRoomPhoto(req RoomPhotoUploadRequest) (SendResult, error) {
 	if roomBare == "" {
 		return SendResult{OK: false, Detail: "Unknown room"}, fmt.Errorf("unknown room")
 	}
-	photoJPEG, err := encodeProfileJPEG(strings.TrimSpace(req.FilePath))
+	photoPath := filepath.Clean(strings.TrimSpace(req.FilePath))
+	if !a.isAllowedLocalPath(photoPath) {
+		return SendResult{OK: false, Detail: "Room photo path not allowed"}, fmt.Errorf("room photo path not allowed")
+	}
+	photoJPEG, err := encodeProfileJPEG(photoPath)
 	if err != nil {
 		return SendResult{OK: false, Detail: err.Error()}, err
 	}

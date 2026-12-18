@@ -473,7 +473,7 @@
   const RE_MD_TABLE_SEP = /^\s*\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)+\|?\s*$/;
   const RE_MD_BLOCK_TOKEN = /^\u0000BLOCK(\d+)\u0000$/;
   const RE_MD_HR = /^(?:[-*_]\s*){3,}$/;
-  const RE_MD_HEADING = /^(#{1,6})\s+(.+)$/;
+  const RE_MD_HEADING = /^(#{1,6})\s+(\S.*)$/;
   const RE_MD_HEADING_START = /^#{1,6}\s+/;
   const RE_MD_QUOTE = /^\s*>\s?/;
   const RE_MD_UL = /^\s*[-*+]\s+/;
@@ -545,7 +545,7 @@
     if (!trimmed) return true;
     const c0 = trimmed.charCodeAt(0);
     if (c0 === 0 && RE_MD_BLOCK_TOKEN.test(trimmed)) return true;
-    if (c0 === 35 && RE_MD_HEADING_START.test(ln)) return true;
+    if (c0 === 35 && RE_MD_HEADING.test(ln)) return true;
     if (c0 === 62 && RE_MD_QUOTE.test(ln)) return true;
     if ((c0 === 45 || c0 === 42 || c0 === 43) && (RE_MD_UL.test(ln) || RE_MD_HR.test(trimmed))) return true;
     if (c0 === 95 && RE_MD_HR.test(trimmed)) return true;
@@ -780,16 +780,21 @@
       }
 
       // Paragraph (accumulate consecutive plain lines)
+      const startIdx = i;
       const pLines = [];
       while (i < lines.length) {
         const ln = lines[i];
         const tr = ln.trim();
-        if (isMdBlockBoundary(ln, tr, i + 1 < lines.length ? lines[i + 1] : undefined)) break;
+        if (i > startIdx && isMdBlockBoundary(ln, tr, i + 1 < lines.length ? lines[i + 1] : undefined)) break;
         pLines.push(renderInlineMd(ln));
         i++;
       }
       if (pLines.length) {
         out.push(`<p>${pLines.join("<br />")}</p>`);
+      } else if (i === startIdx) {
+        // Defensive forward-progress fallback so no malformed line can ever stall the parser.
+        out.push(`<p>${renderInlineMd(line)}</p>`);
+        i++;
       }
     }
 
@@ -7155,6 +7160,7 @@
           profileDraft.photoPath = picked;
           profileDraft.removePhoto = false;
           profileDraft.dirty = true;
+          updateSettingsDirtyUI();
           if ($("profilePhotoStatus")) $("profilePhotoStatus").textContent = `Selected: ${picked.split(/[\\/]/).pop()}`;
           const dataUrl = await api()?.GetImageDataURL?.(picked);
           if (dataUrl && $("profileAvatarPreview")) {
@@ -7171,6 +7177,7 @@
         profileDraft.photoPath = "";
         profileDraft.removePhoto = true;
         profileDraft.dirty = true;
+        updateSettingsDirtyUI();
         const meName = state.status.selfName || state.auth.displayName || "ME";
         if ($("profileAvatarPreview")) $("profileAvatarPreview").innerHTML = esc(initials(meName));
         if ($("profilePhotoStatus")) $("profilePhotoStatus").textContent = "Photo will be removed on save";

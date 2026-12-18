@@ -3351,7 +3351,7 @@ html[data-style="thread"] .msg-group:hover {
   font-size: 12.5px;
   font-weight: 500;
   box-shadow: var(--shadow-lg);
-  z-index: 90;
+  z-index: 200;
 }
 
 .toast.error {
@@ -3373,6 +3373,10 @@ html[data-style="thread"] .msg-group:hover {
   place-items: center;
   padding: 24px;
   z-index: 100;
+}
+
+#confirmBackdrop {
+  z-index: 220;
 }
 
 .modal {
