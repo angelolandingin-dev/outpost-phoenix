@@ -313,6 +313,24 @@ func generateMessageID() string {
 	return string(buf) + time.Now().Format("20060102150405")
 }
 
+const omStarLogTimestampLayout = "2006-01-02T15:04:05"
+
+// isMisparsedStarLogMessage detects phantom chat rows produced when the official
+// Output Messenger server has chat-log saving disabled: StarredMessages<year>.csv
+// rows are written into the offline-message folder and then parsed as
+// CsvLogDetails, so the message id becomes the star-log CreatedTime and the body
+// becomes MessageCreatedTime, both "yyyy-MM-ddTHH:mm:ss" timestamps.
+func isMisparsedStarLogMessage(msgID, body string) bool {
+	id := strings.TrimSpace(msgID)
+	text := strings.TrimSpace(body)
+	if len(id) != len(omStarLogTimestampLayout) || len(text) != len(omStarLogTimestampLayout) {
+		return false
+	}
+	_, idErr := time.Parse(omStarLogTimestampLayout, id)
+	_, bodyErr := time.Parse(omStarLogTimestampLayout, text)
+	return idErr == nil && bodyErr == nil
+}
+
 func bareJID(jid string) string {
 	if idx := strings.IndexByte(jid, '/'); idx != -1 {
 		return jid[:idx]
@@ -2220,6 +2238,10 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 	}
 	if msgID == "" {
 		msgID = generateMessageID()
+	}
+	if isMisparsedStarLogMessage(msgID, body) {
+		logFileRxLine("STARLOG-SKIP id=%s from=%s", msgID, rm.From)
+		return
 	}
 
 	replyID := strings.TrimSpace(rm.ReplyMessageID)
