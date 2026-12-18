@@ -664,6 +664,25 @@ func repairOMLogCompatibility(profileDir, username string, usersByName map[strin
 		if avail["groupchat_key"] {
 			_, _ = db.Exec(fmt.Sprintf(`DELETE FROM "%s" WHERE lower(COALESCE(groupchat_key, '')) LIKE '%%@conference.a'`, tbl))
 		}
+		// Drop phantom rows from the official server misparsing
+		// StarredMessages<year>.csv as offline chat rows.
+		if avail["message"] && avail["message_id"] {
+			rows, qErr := db.Query(fmt.Sprintf(`SELECT log_id, COALESCE(message_id, ''), COALESCE(message, '') FROM "%s"`, tbl))
+			if qErr == nil {
+				var bogus []int64
+				for rows.Next() {
+					var logID int64
+					var msgID, message string
+					if rows.Scan(&logID, &msgID, &message) == nil && isMisparsedStarLogMessage(msgID, message) {
+						bogus = append(bogus, logID)
+					}
+				}
+				_ = rows.Close()
+				for _, id := range bogus {
+					_, _ = db.Exec(fmt.Sprintf(`DELETE FROM "%s" WHERE log_id = ?`, tbl), id)
+				}
+			}
+		}
 		_ = db.Close()
 	}
 }

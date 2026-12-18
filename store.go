@@ -50,13 +50,13 @@ type ChatroomMember struct {
 }
 
 type Chatroom struct {
-	ChatroomID int64            `json:"chatroomId"`
-	Key        string           `json:"key"`
-	NewKey     string           `json:"newKey"`
-	Name       string           `json:"name"`
-	PinMessage string           `json:"pinMessage"`
-	PhotoKey   string           `json:"photoKey,omitempty"`
-	AvatarURL  string           `json:"avatarUrl"`
+	ChatroomID     int64            `json:"chatroomId"`
+	Key            string           `json:"key"`
+	NewKey         string           `json:"newKey"`
+	Name           string           `json:"name"`
+	PinMessage     string           `json:"pinMessage"`
+	PhotoKey       string           `json:"photoKey,omitempty"`
+	AvatarURL      string           `json:"avatarUrl"`
 	AdminOnly      bool             `json:"adminOnly"`
 	AllowLeave     bool             `json:"allowLeave"`
 	Notification   bool             `json:"chatroomNotification"`
@@ -64,7 +64,7 @@ type Chatroom struct {
 	IsRemoteServer bool             `json:"isRemoteServer"`
 	RemoteServerID int64            `json:"remoteServerId"`
 	IsActive       bool             `json:"isActive"`
-	Members    []ChatroomMember `json:"members"`
+	Members        []ChatroomMember `json:"members"`
 }
 
 type PresetMessage struct {
@@ -1727,6 +1727,9 @@ func scanMessagesRaw(rows *sql.Rows, tableName string, starredIDs map[string]boo
 		m.IsMultipleAns = toBool(isMultiAns)
 		if starredIDs != nil && m.MessageID != "" && starredIDs[m.MessageID] {
 			m.IsStarred = true
+		}
+		if isMisparsedStarLogMessage(m.MessageID, m.Message) {
+			continue
 		}
 		if m.IsFile && isSyntheticReceivedBin(m.FileName) {
 			continue
