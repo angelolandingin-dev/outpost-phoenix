@@ -986,20 +986,44 @@ func (a *App) handleXMPPRoster(items []Contact) {
 			a.meta.UsersByName[strings.ToLower(c.DisplayName)] = c
 		}
 	}
-	// Rebuild Contacts slice cleanly
-	seen := make(map[string]bool)
+	// Rebuild Contacts slice cleanly. Roster updates for a renamed user carry
+	// the same ServerUserID/UserKey under a new DisplayName; match on those
+	// identities too so the old contact row does not survive as a duplicate.
+	seenNames := make(map[string]bool)
+	seenServerIDs := make(map[int64]bool)
+	seenUserKeys := make(map[string]bool)
 	merged := make([]Contact, 0, len(a.meta.Contacts)+len(items))
+	addContact := func(c Contact) bool {
+		nameKey := strings.ToLower(strings.TrimSpace(c.DisplayName))
+		if nameKey == "" {
+			return false
+		}
+		if c.ServerUserID > 0 && seenServerIDs[c.ServerUserID] {
+			return false
+		}
+		userKey := strings.ToLower(bareJID(strings.TrimSpace(c.UserKey)))
+		if userKey != "" && seenUserKeys[userKey] {
+			return false
+		}
+		if seenNames[nameKey] {
+			return false
+		}
+		seenNames[nameKey] = true
+		if c.ServerUserID > 0 {
+			seenServerIDs[c.ServerUserID] = true
+		}
+		if userKey != "" {
+			seenUserKeys[userKey] = true
+		}
+		return true
+	}
 	for _, c := range items {
-		k := strings.ToLower(c.DisplayName)
-		if k != "" && !seen[k] {
-			seen[k] = true
+		if addContact(c) {
 			merged = append(merged, c)
 		}
 	}
 	for _, c := range a.meta.Contacts {
-		k := strings.ToLower(c.DisplayName)
-		if k != "" && !seen[k] {
-			seen[k] = true
+		if addContact(c) {
 			merged = append(merged, c)
 		}
 	}
@@ -1078,6 +1102,12 @@ func (a *App) handleXMPPRoster(items []Contact) {
 	}
 	if selfName != "" && a.xmpp != nil {
 		a.xmpp.SetSelfName(selfName)
+	}
+	a.meta.UsersByName = make(map[string]Contact, len(merged))
+	for _, c := range merged {
+		if k := strings.ToLower(strings.TrimSpace(c.DisplayName)); k != "" {
+			a.meta.UsersByName[k] = c
+		}
 	}
 	a.meta.Contacts = merged
 	a.profilesSynced = true
