@@ -5928,9 +5928,24 @@ html[data-theme="sakura"] .md-code-block {
   font-weight: 500;
   line-height: 1;
   cursor: pointer;
+  user-select: none;
   overflow: visible;
   transition: color 0.12s ease, background 0.12s ease;
   --wails-draggable: no-drag;
+}
+
+.recent-tab.dragging {
+  z-index: 10;
+  cursor: grabbing;
+  transition: none;
+}
+
+.recent-tabs-scroll.dragging-tabs {
+  cursor: grabbing;
+}
+
+.recent-tabs-scroll.dragging-tabs .recent-tab:not(.active):not(.dragging):hover::before {
+  background: transparent;
 }
 
 .recent-tab > * {

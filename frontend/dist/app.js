@@ -5061,6 +5061,7 @@
     const listEl = $("recentTabsList");
     const clearBtn = $("clearRecentTabsBtn");
     if (!bar || !listEl) return;
+    if (listEl.classList.contains("dragging-tabs")) return;
 
     const recentKeys = Array.isArray(state.config.recentConvos) ? state.config.recentConvos : [];
     if (!recentKeys.length) {
@@ -5165,22 +5166,24 @@
       return false;
     }
     if (!alreadyIn && !bringToFrontIfNew) return false;
-    let next = [key, ...prev.filter((x) => x !== key)];
+    let next = moveToFrontOnAction
+      ? [key, ...prev.filter((x) => x !== key)]
+      : [...prev.filter((x) => x !== key), key];
     if (next.length > RECENT_TABS_MAX) {
-      // Evict the least-recently-used inactive tab (never the newly active/updated one at index 0)
+      // Evict the least-recently-used inactive tab (never the newly opened or active one)
       while (next.length > RECENT_TABS_MAX) {
         let evictIdx = -1;
         let oldestTs = Infinity;
-        for (let i = 1; i < next.length; i++) {
+        for (let i = 0; i < next.length; i++) {
           const k = next[i];
-          if (k === state.activeConvo) continue;
+          if (k === key || k === state.activeConvo) continue;
           const ts = recentTabLastUsed.get(k) || 0;
           if (ts < oldestTs) {
             oldestTs = ts;
             evictIdx = i;
           }
         }
-        if (evictIdx === -1) evictIdx = next.length - 1;
+        if (evictIdx === -1) evictIdx = next[0] === key ? next.length - 1 : 0;
         next.splice(evictIdx, 1);
       }
     }
@@ -7890,7 +7893,161 @@
     };
 
     if ($("recentTabsList")) {
-      $("recentTabsList").onclick = (e) => {
+      const rList = $("recentTabsList");
+      let tabDrag = null;
+      let suppressTabClickUntil = 0;
+
+      const commitRecentTabOrder = () => {
+        const domKeys = Array.from(rList.querySelectorAll(".recent-tab[data-rtab]"))
+          .map((el) => el.dataset.rtab)
+          .filter(Boolean);
+        if (!domKeys.length) return;
+        const prev = Array.isArray(state.config.recentConvos) ? state.config.recentConvos : [];
+        const domSet = new Set(domKeys);
+        const hiddenKeys = prev.filter((k) => !domSet.has(k));
+        const next = [...domKeys, ...hiddenKeys];
+        const changed = next.length !== prev.length || next.some((k, i) => k !== prev[i]);
+        if (changed) {
+          state.config.recentConvos = next;
+          scheduleSaveRecentConfig();
+        }
+      };
+
+      const finishTabDrag = (commit) => {
+        if (!tabDrag) return;
+        const { tab, pointerId, dragging, moved } = tabDrag;
+        tabDrag = null;
+        if (dragging) {
+          tab.classList.remove("dragging");
+          tab.style.transform = "";
+          rList.classList.remove("dragging-tabs");
+          try {
+            if (rList.hasPointerCapture(pointerId)) rList.releasePointerCapture(pointerId);
+          } catch (_) {}
+          suppressTabClickUntil = Date.now() + 250;
+          if (commit && moved) commitRecentTabOrder();
+        }
+      };
+
+      rList.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0) return;
+        if (e.target.closest("[data-rtab-close]")) return;
+        const tab = e.target.closest(".recent-tab[data-rtab]");
+        if (!tab || rList.children.length < 2) return;
+        tabDrag = {
+          tab,
+          key: tab.dataset.rtab,
+          pointerId: e.pointerId,
+          startX: e.clientX,
+          anchorX: e.clientX,
+          dx: 0,
+          dragging: false,
+          moved: false,
+        };
+      });
+
+      rList.addEventListener("pointermove", (e) => {
+        if (!tabDrag || e.pointerId !== tabDrag.pointerId) return;
+        if (!tabDrag.dragging) {
+          if (Math.abs(e.clientX - tabDrag.startX) < 5) return;
+          tabDrag.dragging = true;
+          tabDrag.tab.classList.add("dragging");
+          rList.classList.add("dragging-tabs");
+          try {
+            rList.setPointerCapture(e.pointerId);
+          } catch (_) {}
+        }
+
+        const tab = tabDrag.tab;
+        const listRect = rList.getBoundingClientRect();
+        const curRect = tab.getBoundingClientRect();
+        const baseLeft = curRect.left - tabDrag.dx;
+        const baseRight = curRect.right - tabDrag.dx;
+        let dx = e.clientX - tabDrag.anchorX;
+        const minDx = listRect.left - baseLeft;
+        const maxDx = listRect.right - baseRight;
+        dx = Math.max(minDx, Math.min(maxDx, dx));
+        tabDrag.dx = dx;
+        tab.style.transform = `translate3d(${dx}px, 0, 0)`;
+
+        const midX = baseLeft + dx + curRect.width / 2;
+        const prev = tab.previousElementSibling;
+        if (prev && prev.matches(".recent-tab[data-rtab]")) {
+          const prevRect = prev.getBoundingClientRect();
+          if (midX < prevRect.left + prevRect.width / 2) {
+            const beforeLeft = tab.getBoundingClientRect().left;
+            const prevBeforeLeft = prevRect.left;
+            rList.insertBefore(tab, prev);
+            const afterLeft = tab.getBoundingClientRect().left;
+            const shift = afterLeft - beforeLeft;
+            tabDrag.anchorX += shift;
+            tabDrag.dx = e.clientX - tabDrag.anchorX;
+            tab.style.transform = `translate3d(${tabDrag.dx}px, 0, 0)`;
+            const prevShift = prevBeforeLeft - prev.getBoundingClientRect().left;
+            if (prevShift && typeof prev.animate === "function") {
+              prev.animate(
+                [{ transform: `translate3d(${prevShift}px, 0, 0)` }, { transform: "translate3d(0, 0, 0)" }],
+                { duration: 140, easing: "cubic-bezier(0.2, 0, 0, 1)" }
+              );
+            }
+            tabDrag.moved = true;
+            return;
+          }
+        }
+        const next = tab.nextElementSibling;
+        if (next && next.matches(".recent-tab[data-rtab]")) {
+          const nextRect = next.getBoundingClientRect();
+          if (midX > nextRect.left + nextRect.width / 2) {
+            const beforeLeft = tab.getBoundingClientRect().left;
+            const nextBeforeLeft = nextRect.left;
+            rList.insertBefore(next, tab);
+            const afterLeft = tab.getBoundingClientRect().left;
+            const shift = afterLeft - beforeLeft;
+            tabDrag.anchorX += shift;
+            tabDrag.dx = e.clientX - tabDrag.anchorX;
+            tab.style.transform = `translate3d(${tabDrag.dx}px, 0, 0)`;
+            const nextShift = nextBeforeLeft - next.getBoundingClientRect().left;
+            if (nextShift && typeof next.animate === "function") {
+              next.animate(
+                [{ transform: `translate3d(${nextShift}px, 0, 0)` }, { transform: "translate3d(0, 0, 0)" }],
+                { duration: 140, easing: "cubic-bezier(0.2, 0, 0, 1)" }
+              );
+            }
+            tabDrag.moved = true;
+          }
+        }
+      });
+
+      rList.addEventListener("pointerup", (e) => {
+        if (tabDrag && e.pointerId === tabDrag.pointerId) finishTabDrag(true);
+      });
+      rList.addEventListener("pointercancel", (e) => {
+        if (tabDrag && e.pointerId === tabDrag.pointerId) finishTabDrag(false);
+      });
+      rList.addEventListener("lostpointercapture", () => finishTabDrag(true));
+
+      rList.addEventListener("keydown", (e) => {
+        if (!e.altKey || (e.key !== "ArrowLeft" && e.key !== "ArrowRight")) return;
+        const tab = e.target.closest(".recent-tab[data-rtab]");
+        if (!tab) return;
+        e.preventDefault();
+        if (e.key === "ArrowLeft" && tab.previousElementSibling) {
+          rList.insertBefore(tab, tab.previousElementSibling);
+          tab.focus();
+          commitRecentTabOrder();
+        } else if (e.key === "ArrowRight" && tab.nextElementSibling) {
+          rList.insertBefore(tab.nextElementSibling, tab);
+          tab.focus();
+          commitRecentTabOrder();
+        }
+      });
+
+      rList.onclick = (e) => {
+        if (Date.now() < suppressTabClickUntil) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
         const closeBtn = e.target.closest("[data-rtab-close]");
         if (closeBtn) {
           e.stopPropagation();
@@ -7900,7 +8057,7 @@
         const tab = e.target.closest("[data-rtab]");
         if (tab) selectConversation(tab.dataset.rtab);
       };
-      $("recentTabsList").addEventListener("auxclick", (e) => {
+      rList.addEventListener("auxclick", (e) => {
         if (e.button === 1) {
           const tab = e.target.closest("[data-rtab]");
           if (tab) {
@@ -7909,9 +8066,9 @@
           }
         }
       });
-      $("recentTabsList").addEventListener("wheel", (e) => {
+      rList.addEventListener("wheel", (e) => {
         if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-          $("recentTabsList").scrollLeft += e.deltaY;
+          rList.scrollLeft += e.deltaY;
           e.preventDefault();
         }
       }, { passive: false });
@@ -9691,7 +9848,7 @@
       })();
 
       if (!isHistorical) {
-        touchRecentConvo(key, true, true);
+        touchRecentConvo(key, true, false);
       }
 
       if (state.activeConvo !== key && !msg.isOutgoing && !isHistorical) {
