@@ -57,7 +57,7 @@ jobs:
           node tests/editor_geom_check.js
 
       - name: Test
-        run: go test ./...
+        run: go test -race -count=1 ./...
 
       - name: Vet Windows build
         env:
@@ -68,7 +68,7 @@ jobs:
 
       - name: Embed Windows icon resource (.syso)
         run: |
-          go install github.com/akavel/rsrc@latest
+          go install github.com/akavel/rsrc@v0.10.2
           "$(go env GOPATH)/bin/rsrc" -arch amd64 -ico assets/outpost.ico -o rsrc_windows_amd64.syso
 
       - name: Build Windows executable (Wails v2, pure Go cross-compile)

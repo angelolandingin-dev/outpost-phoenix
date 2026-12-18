@@ -232,6 +232,18 @@ func imageHasTransparency(img image.Image) bool {
 }
 
 func buildScaledThumbnail(raw []byte, fallbackMime string, maxDim int) ([]byte, string, bool) {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil {
+		return nil, "", false
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 ||
+		cfg.Width > maxImageDecodeDimension || cfg.Height > maxImageDecodeDimension ||
+		int64(cfg.Width)*int64(cfg.Height) > maxImageDecodePixels {
+		return nil, "", false
+	}
+	if cfg.Width <= maxDim && cfg.Height <= maxDim {
+		return nil, "", false
+	}
 	src, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
 		return nil, "", false

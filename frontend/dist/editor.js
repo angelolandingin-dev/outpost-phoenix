@@ -134,11 +134,28 @@
     };
   }
 
-  function pushHistory() {
-    s.history.push(snapshot());
+  function pushHistory(snap) {
+    if (!snap && s.fineGestureSnap) commitFineGesture();
+    s.history.push(snap || snapshot());
     if (s.history.length > 40) s.history.shift();
     s.future = [];
     updateButtons();
+  }
+
+  function commitFineGesture() {
+    if (!s || !s.fineGestureSnap) return;
+    const snap = s.fineGestureSnap;
+    s.fineGestureSnap = null;
+    if (
+      snap.fine !== s.fine ||
+      !snap.crop ||
+      snap.crop.x !== s.crop.x ||
+      snap.crop.y !== s.crop.y ||
+      snap.crop.w !== s.crop.w ||
+      snap.crop.h !== s.crop.h
+    ) {
+      pushHistory(snap);
+    }
   }
 
   function restore(snap) {
@@ -156,12 +173,14 @@
   }
 
   function undo() {
+    commitFineGesture();
     if (!s.history.length) return;
     s.future.push(snapshot());
     restore(s.history.pop());
   }
 
   function redo() {
+    commitFineGesture();
     if (!s.future.length) return;
     s.history.push(snapshot());
     restore(s.future.pop());
@@ -187,20 +206,6 @@
     if (axis === "h") s.flipH = !s.flipH;
     else s.flipV = !s.flipV;
     s.crop = clampCrop(next, bb);
-    render();
-  }
-
-  function flip(axis) {
-    pushHistory();
-    const bb = bbox();
-    const c = s.crop;
-    if (axis === "h") {
-      s.flipH = !s.flipH;
-      s.crop = clampCrop({ x: bb.w - (c.x + c.w), y: c.y, w: c.w, h: c.h }, bb);
-    } else {
-      s.flipV = !s.flipV;
-      s.crop = clampCrop({ x: c.x, y: bb.h - (c.y + c.h), w: c.w, h: c.h }, bb);
-    }
     render();
   }
 
@@ -430,7 +435,11 @@
     try {
       ui.stage.setPointerCapture(ev.pointerId);
     } catch (_) {}
-    const mode = ev.target.dataset && ev.target.dataset.dir ? "resize" : ev.target === ui.crop || (ev.target.closest && ev.target.closest(".ed-crop")) ? "move" : "pan";
+    const bb = bbox();
+    const isFullCrop = s.crop.x <= 0 && s.crop.y <= 0 && s.crop.w >= bb.w - 1 && s.crop.h >= bb.h - 1;
+    const isHandle = !!(ev.target.dataset && ev.target.dataset.dir);
+    const isCropBody = ev.target === ui.crop || !!(ev.target.closest && ev.target.closest(".ed-crop"));
+    const mode = isHandle ? "resize" : (isCropBody && !(isFullCrop && s.zoom > 1.001) ? "move" : "pan");
     const b = toBBox(p.x, p.y);
     s.drag = {
       mode,
@@ -444,7 +453,7 @@
       pointerId: ev.pointerId,
       pushed: false,
     };
-    if (mode !== "pan") ev.preventDefault();
+    if (mode !== "pan" || s.zoom > 1.001) ev.preventDefault();
   }
 
   function onStageMove(ev) {
@@ -551,14 +560,18 @@
 
   function onKey(ev) {
     if (!s) return;
+    const confirmEl = document.getElementById("confirmBackdrop");
+    if (confirmEl && !confirmEl.classList.contains("hidden")) return;
     const mod = ev.ctrlKey || ev.metaKey;
     if (ev.key === "Escape") {
       ev.preventDefault();
+      ev.stopPropagation();
+      ev.stopImmediatePropagation();
       if (!ui.menu.classList.contains("hidden")) {
         ui.menu.classList.add("hidden");
         return;
       }
-      close(true);
+      close(false);
     } else if (mod && ev.key.toLowerCase() === "z" && !ev.shiftKey) {
       ev.preventDefault();
       undo();
@@ -604,6 +617,9 @@
   function build() {
     const back = el("div", "modal-backdrop ed-backdrop hidden");
     const modal = el("div", "modal ed-modal");
+    modal.setAttribute("role", "dialog");
+    modal.setAttribute("aria-modal", "true");
+    modal.setAttribute("aria-label", "Image Editor");
     modal.innerHTML = `
       <div class="ed-stage">
         <canvas class="ed-canvas"></canvas>
@@ -708,7 +724,15 @@
     ui.stage.addEventListener("dblclick", () => {
       setZoom(1);
     });
-    ui.fine.addEventListener("input", () => setFine(parseFloat(ui.fine.value) || 0));
+    ui.fine.addEventListener("input", () => {
+      if (!s) return;
+      const val = parseFloat(ui.fine.value) || 0;
+      if (!s.fineGestureSnap && val !== s.fine) s.fineGestureSnap = snapshot();
+      setFine(val);
+    });
+    ui.fine.addEventListener("change", commitFineGesture);
+    ui.fine.addEventListener("pointerup", commitFineGesture);
+    ui.fine.addEventListener("blur", commitFineGesture);
     ui.back.addEventListener("mousedown", (ev) => {
       if (ev.target === back) close(false);
     });
@@ -735,8 +759,12 @@
       else if (act === "zoom-reset") setZoom(1);
       else if (act === "ratio") ui.menu.classList.toggle("hidden");
       else if (act === "fine-reset") {
-        ui.fine.value = "0";
-        setFine(0);
+        commitFineGesture();
+        if (s && s.fine !== 0) {
+          pushHistory();
+          ui.fine.value = "0";
+          setFine(0);
+        }
       } else if (act === "close" || act === "cancel") close(false);
       else if (act === "save") save();
     });
@@ -774,17 +802,23 @@
   }
 
   async function close(force) {
-    if (!s) return;
+    if (!s || s.confirmingClose) return;
     if (!force && dirty()) {
-      const ok = window.OutpostUI
-        ? await window.OutpostUI.confirm({
-            title: "Discard edits?",
-            message: "The changes you made to this image will be thrown away.",
-            confirmLabel: "Discard",
-            danger: true,
-          })
-        : window.confirm("Discard your edits?");
-      if (!ok) return;
+      s.confirmingClose = true;
+      let ok = false;
+      try {
+        ok = window.OutpostUI
+          ? await window.OutpostUI.confirm({
+              title: "Discard edits?",
+              message: "The changes you made to this image will be thrown away.",
+              confirmLabel: "Discard",
+              danger: true,
+            })
+          : window.confirm("Discard your edits?");
+      } finally {
+        if (s) s.confirmingClose = false;
+      }
+      if (!ok || !s) return;
     }
     clearTimeout(s.estimateTimer);
     ui.back.classList.add("hidden");
@@ -854,6 +888,8 @@
         viewScale: 1,
         origin: { x: 0, y: 0 },
         drag: null,
+        fineGestureSnap: null,
+        confirmingClose: false,
         saving: false,
         resolve,
       };

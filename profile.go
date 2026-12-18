@@ -18,6 +18,13 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
+const (
+	maxAvatarZipEntries     = 500
+	maxAvatarZipTotalBytes  = 64 * 1024 * 1024
+	maxImageDecodeDimension = 8192
+	maxImageDecodePixels    = 40_000_000
+)
+
 func (a *App) handleProfileZip(zipPath string) {
 	r, err := zip.OpenReader(zipPath)
 	if err != nil {
@@ -37,9 +44,18 @@ func (a *App) handleProfileZip(zipPath string) {
 
 	updated := make(map[int64]string)
 	updatedKeys := make(map[int64]string)
+	entryCount := 0
+	var totalBytes int64
 	for _, f := range r.File {
 		if f.FileInfo().IsDir() {
 			continue
+		}
+		entryCount++
+		if entryCount > maxAvatarZipEntries {
+			break
+		}
+		if totalBytes >= maxAvatarZipTotalBytes {
+			break
 		}
 		base := filepath.Base(f.Name)
 		stem := strings.TrimSuffix(base, filepath.Ext(base))
@@ -55,11 +71,17 @@ func (a *App) handleProfileZip(zipPath string) {
 		if openErr != nil {
 			continue
 		}
-		data, readErr := io.ReadAll(io.LimitReader(rc, 512*1024))
+		remain := maxAvatarZipTotalBytes - totalBytes
+		entryLimit := int64(512 * 1024)
+		if remain < entryLimit {
+			entryLimit = remain
+		}
+		data, readErr := io.ReadAll(io.LimitReader(rc, entryLimit+1))
 		_ = rc.Close()
-		if readErr != nil || len(data) == 0 {
+		if readErr != nil || len(data) == 0 || int64(len(data)) > entryLimit {
 			continue
 		}
+		totalBytes += int64(len(data))
 		photoKey := ""
 		if len(parts) == 2 && strings.TrimSpace(parts[1]) != "" {
 			photoKey = strings.TrimSpace(parts[1])
@@ -67,6 +89,9 @@ func (a *App) handleProfileZip(zipPath string) {
 			photoKey = k
 		} else {
 			photoKey = fmt.Sprintf("U%d", uid)
+		}
+		if !isSafePhotoKey(photoKey) {
+			continue
 		}
 		writeOMProfilePhoto(profDir, uid, photoKey, data)
 		mime := detectImageMIME(data)
@@ -138,6 +163,19 @@ func encodeProfileJPEG(path string) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
+
+	cfg, _, err := image.DecodeConfig(f)
+	if err != nil {
+		return nil, fmt.Errorf("unsupported image format (use PNG or JPG): %w", err)
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 ||
+		cfg.Width > maxImageDecodeDimension || cfg.Height > maxImageDecodeDimension ||
+		int64(cfg.Width)*int64(cfg.Height) > maxImageDecodePixels {
+		return nil, fmt.Errorf("image dimensions too large (%dx%d)", cfg.Width, cfg.Height)
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
 
 	src, _, err := image.Decode(f)
 	if err != nil {

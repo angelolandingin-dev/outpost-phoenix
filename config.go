@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 type AppConfig struct {
@@ -134,12 +135,12 @@ func configFilePath() string {
 
 func normalizeTheme(t string) string {
 	switch t {
-	case "obsidian", "warm", "midnight", "nord", "rosepine",
+	case "ember", "porcelain", "obsidian", "warm", "midnight", "nord", "rosepine",
 		"catppuccin", "tokyonight", "dracula", "gruvbox", "forest",
 		"light", "latte", "solarized", "sakura":
 		return t
 	default:
-		return "obsidian"
+		return "ember"
 	}
 }
 
@@ -254,11 +255,49 @@ func loadConfig() AppConfig {
 	return cfg
 }
 
-func saveConfigFile(cfg AppConfig) error {
-	p := configFilePath()
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+// writeFileAtomic writes data to a sibling temp file, fsyncs, and renames it
+// into place so a crash or concurrent reader never observes a truncated file.
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
+	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	_ = tmp.Chmod(perm)
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	var renameErr error
+	for i := 0; i < 4; i++ {
+		if renameErr = os.Rename(tmpName, path); renameErr == nil {
+			cleanup = false
+			return nil
+		}
+		time.Sleep(time.Duration(i+1) * 10 * time.Millisecond)
+	}
+	return renameErr
+}
+
+func saveConfigFile(cfg AppConfig) error {
+	p := configFilePath()
 	diskCfg := cfg
 	if diskCfg.SavedPassword != "" {
 		encrypted, err := protectSecret(diskCfg.SavedPassword)
@@ -271,5 +310,5 @@ func saveConfigFile(cfg AppConfig) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(p, data, 0o600)
+	return writeFileAtomic(p, data, 0o600)
 }

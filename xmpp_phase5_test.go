@@ -280,14 +280,28 @@ func TestMergeMessageMetadataKeepsStar(t *testing.T) {
 	}
 }
 
-func TestSyncBacklogRequiresSaveLogOnServer(t *testing.T) {
-	c := &XMPPClient{myJID: "10@a/om"}
+func TestSyncBacklogOfflineWhenSaveLogOff(t *testing.T) {
+	cc := &captureConn{}
+	c := &XMPPClient{conn: cc, myJID: "10@a/om"}
 	a := &App{xmpp: c, status: StatusInfo{Connected: true}}
 	if err := a.SyncBacklog(3); err != nil {
-		t.Fatalf("SyncBacklog with saveLogOnServer=false = %v, want nil no-op", err)
+		t.Fatalf("SyncBacklog with saveLogOnServer=false failed: %v", err)
 	}
+	got := cc.buf.String()
+	if !strings.Contains(got, "offline='1'") {
+		t.Fatalf("expected offline='1' pull when saveLogOnServer=false, got: %s", got)
+	}
+	if strings.Contains(got, "mday=") || strings.Contains(got, "cmd='74'") || strings.Contains(got, "cmd='89'") {
+		t.Fatalf("unexpected server-log sync stanza when saveLogOnServer=false: %s", got)
+	}
+
+	cc.buf.Reset()
 	c.saveLogOnServer = true
-	if err := a.SyncBacklog(3); err == nil {
-		t.Fatal("SyncBacklog with saveLogOnServer=true and nil conn should attempt sync and fail")
+	if err := a.SyncBacklog(3); err != nil {
+		t.Fatalf("SyncBacklog with saveLogOnServer=true failed: %v", err)
+	}
+	got = cc.buf.String()
+	if !strings.Contains(got, "mday='3'") {
+		t.Fatalf("expected mday='3' when saveLogOnServer=true, got: %s", got)
 	}
 }

@@ -42,7 +42,7 @@
           <p>Fast, customizable desktop client for Outpost Server</p>
         </div>
 
-        <div class="login-error hidden" id="loginError"></div>
+        <div class="login-error hidden" id="loginError" role="alert"></div>
 
         <label class="field">
           <span>Server Host</span>
@@ -96,17 +96,17 @@
       </div>
 
       <div class="rail-group" id="railNav">
-        <button class="rail-btn active" data-tab="all" title="Messages">
+        <button class="rail-btn active" data-tab="all" title="Messages" aria-label="Messages" aria-current="page">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
           <span class="rail-badge hidden" id="totalUnreadBadge">0</span>
         </button>
-        <button class="rail-btn" data-tab="rooms" title="Chat Rooms">
+        <button class="rail-btn" data-tab="rooms" title="Chat Rooms" aria-label="Chat Rooms">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="9" x2="20" y2="9"/><line x1="4" y1="15" x2="20" y2="15"/><line x1="10" y1="3" x2="8" y2="21"/><line x1="16" y1="3" x2="14" y2="21"/></svg>
         </button>
-        <button class="rail-btn" data-tab="directory" title="People Directory">
+        <button class="rail-btn" data-tab="directory" title="People Directory" aria-label="People Directory">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
         </button>
-        <button class="rail-btn" data-tab="starred" title="Starred Messages">
+        <button class="rail-btn" data-tab="starred" title="Starred Messages" aria-label="Starred Messages">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
         </button>
       </div>
@@ -114,20 +114,20 @@
       <div class="rail-spacer"></div>
 
       <div class="rail-group rail-bottom">
-        <button class="rail-btn" id="soundToggleBtn" title="Toggle notification sound"></button>
-        <button class="rail-btn" id="railUpdateBtn" title="Check for updates">
+        <button class="rail-btn" id="soundToggleBtn" title="Toggle notification sound" aria-label="Toggle notification sound"></button>
+        <button class="rail-btn" id="railUpdateBtn" title="Check for updates" aria-label="Check for updates">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
           <span class="update-dot hidden" id="railUpdateDot"></span>
         </button>
-        <button class="rail-btn" id="reportBugBtn" title="Report a bug on GitHub">
+        <button class="rail-btn" id="reportBugBtn" title="Report a bug on GitHub" aria-label="Report a bug on GitHub">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m8 2 1.88 1.88"/><path d="M14.12 3.88 16 2"/><path d="M9 7.13v-1a3.003 3.003 0 1 1 6 0v1"/><path d="M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6"/><path d="M12 20v-9"/><path d="M6.53 9C4.6 8.8 3 7.1 3 5"/><path d="M6 13H2"/><path d="M3 21c0-2.1 1.7-3.9 3.8-4"/><path d="M20.97 5c0 2.1-1.6 3.8-3.5 4"/><path d="M22 13h-4"/><path d="M17.2 17c2.1.1 3.8 1.9 3.8 4"/></svg>
         </button>
-        <button class="rail-btn" id="settingsBtn" title="Settings & Appearance">
+        <button class="rail-btn" id="settingsBtn" title="Settings & Appearance" aria-label="Settings and Appearance">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         </button>
 
         <!-- Own Avatar & Live Status Trigger -->
-        <button class="rail-me-btn" id="myStatusBtn" title="Set my status">
+        <button class="rail-me-btn" id="myStatusBtn" title="Set my status" aria-label="Set my status">
           <span class="rail-me-avatar" id="myAvatarInitials">ME</span>
           <span class="avatar-presence online" id="myStatusDot"></span>
         </button>
@@ -381,7 +381,7 @@
 
   <!-- Command Palette (Ctrl+K) -->
   <div class="modal-backdrop hidden" id="paletteBackdrop">
-    <div class="modal palette-modal">
+    <div class="modal palette-modal" role="dialog" aria-modal="true" aria-label="Command Palette">
       <div class="palette-input-row">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
         <input type="text" id="paletteInput" placeholder="Jump to person, room, or search messages…" autocomplete="off" />
@@ -393,7 +393,7 @@
 
   <!-- Image Lightbox -->
   <div class="modal-backdrop hidden" id="lightboxBackdrop">
-    <div class="lightbox-card">
+    <div class="lightbox-card" role="dialog" aria-modal="true" aria-labelledby="lightboxTitle">
       <div class="lightbox-bar">
         <span id="lightboxTitle">Image</span>
         <div class="lightbox-view">
@@ -423,7 +423,7 @@
 
   <!-- Settings Modal (Wide Categorized Tabs) -->
   <div class="modal-backdrop hidden" id="settingsBackdrop">
-    <div class="modal modal-settings">
+    <div class="modal modal-settings" role="dialog" aria-modal="true" aria-label="Settings">
       <div class="modal-head">
         <div>
           <h2>Settings</h2>
@@ -717,10 +717,10 @@
               <div class="setting-row">
                 <div>
                   <div class="setting-title">Sidebar width</div>
-                  <div class="setting-desc">Conversation list width (240px – 360px)</div>
+                  <div class="setting-desc">Conversation list width (210px – 420px)</div>
                 </div>
                 <div class="range-wrap">
-                  <input type="range" id="sidebarWidthRange" min="240" max="360" step="4" />
+                  <input type="range" id="sidebarWidthRange" min="210" max="420" step="4" />
                   <span class="value-tag" id="sidebarWidthVal">292px</span>
                 </div>
               </div>
@@ -1073,7 +1073,7 @@
 
   <!-- Update Modal -->
   <div class="modal-backdrop hidden" id="updateBackdrop">
-    <div class="modal modal-update">
+    <div class="modal modal-update" role="dialog" aria-modal="true" aria-labelledby="updateTitle">
       <div class="modal-head">
         <div>
           <h2 id="updateTitle">Checking for Updates…</h2>
@@ -1098,7 +1098,7 @@
 
   <!-- Markdown File Reader Modal -->
   <div class="modal-backdrop hidden" id="mdPreviewBackdrop">
-    <div class="modal modal-md">
+    <div class="modal modal-md" role="dialog" aria-modal="true" aria-labelledby="mdPreviewTitle">
       <div class="modal-head">
         <div>
           <h2 id="mdPreviewTitle">Markdown Preview</h2>
@@ -1117,7 +1117,7 @@
 
   <!-- Forward Message Modal -->
   <div class="modal-backdrop hidden" id="forwardBackdrop">
-    <div class="modal modal-forward">
+    <div class="modal modal-forward" role="dialog" aria-modal="true" aria-label="Forward Message">
       <div class="modal-head">
         <div>
           <h2>Forward Message</h2>
@@ -1146,7 +1146,7 @@
 
   <!-- In-App Confirm Dialog -->
   <div class="modal-backdrop hidden" id="confirmBackdrop">
-    <div class="modal modal-confirm">
+    <div class="modal modal-confirm" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
       <div class="modal-head">
         <div>
           <h2 id="confirmTitle">Confirm</h2>
@@ -1166,7 +1166,7 @@
 
   <!-- Jump to Date Modal (Ctrl+G) -->
   <div class="modal-backdrop hidden" id="jumpDateBackdrop">
-    <div class="modal jump-date-modal">
+    <div class="modal jump-date-modal" role="dialog" aria-modal="true" aria-label="Jump to Date">
       <div class="modal-head">
         <div>
           <h2>Jump to Date</h2>
@@ -1192,7 +1192,7 @@
 
   <!-- Create / Add Members Group Chat Modal -->
   <div class="modal-backdrop hidden" id="groupChatBackdrop">
-    <div class="modal modal-forward">
+    <div class="modal modal-forward" role="dialog" aria-modal="true" aria-labelledby="groupModalTitle">
       <div class="modal-head">
         <div>
           <h2 id="groupModalTitle">New Group Chat</h2>
@@ -1218,29 +1218,9 @@
     </div>
   </div>
 
-  <!-- Rename Group Chat Modal -->
-  <div class="modal-backdrop hidden" id="renameGroupBackdrop">
-    <div class="modal jump-date-modal">
-      <div class="modal-head">
-        <div>
-          <h2>Rename Group</h2>
-          <p>Update the display name for this group chat</p>
-        </div>
-        <button class="icon-btn" id="closeRenameGroupBtn">✕</button>
-      </div>
-      <div class="modal-body jump-date-body">
-        <input type="text" id="renameGroupInput" class="jump-date-input" placeholder="Enter group name…" maxlength="80" autocomplete="off" />
-      </div>
-      <div class="modal-foot">
-        <button class="btn-ghost" id="cancelRenameGroupBtn">Cancel</button>
-        <button class="btn-primary" id="confirmRenameGroupBtn">Save Name</button>
-      </div>
-    </div>
-  </div>
-
   <!-- Edit Chat Room Modal -->
   <div class="modal-backdrop hidden" id="editRoomBackdrop">
-    <div class="modal edit-room-modal">
+    <div class="modal edit-room-modal" role="dialog" aria-modal="true" aria-label="Edit Chat Room">
       <div class="modal-head">
         <div>
           <h2>Edit Chat Room</h2>
@@ -1292,9 +1272,6 @@
 
   <!-- Reaction Details Hover Popover -->
   <div class="reaction-popover hidden" id="reactionPopover" role="tooltip"></div>
-
-  <!-- Persistent In-App Notification Stack -->
-  <div class="notif-stack" id="notifStack" aria-live="polite"></div>
 
   <script src="./vendor/highlight.min.js"></script>
   <script src="./highlight.js"></script>

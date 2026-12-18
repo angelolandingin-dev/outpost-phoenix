@@ -198,7 +198,7 @@ type XMPPCallbacks struct {
 	OnRoomListSync     func(body string, rsid int64)
 	OnRoomConfig       func(ev XMPPRoomConfigEvent)
 	OnReadSync         func(ev XMPPReadSyncEvent)
-	OnDisconnected     func(err error)
+	OnDisconnected     func(client *XMPPClient, err error)
 }
 
 type XMPPClient struct {
@@ -237,6 +237,10 @@ type XMPPClient struct {
 
 	incomingMu    sync.Mutex
 	incomingFiles map[string]pendingIncomingFile
+	incomingSem   chan struct{}
+
+	transferMu      sync.Mutex
+	activeTransfers map[net.Conn]struct{}
 
 	peerResMu          sync.RWMutex
 	peerResources      map[string]string
@@ -244,6 +248,84 @@ type XMPPClient struct {
 	joinedRooms        map[string]string
 	roomNames          map[string]string
 	lastRoomTypingSent map[string]time.Time
+}
+
+const (
+	maxAutoAcceptFileBytes       int64 = 256 * 1024 * 1024
+	maxAutoAcceptProfileZipBytes int64 = 32 * 1024 * 1024
+	maxPendingIncomingFiles            = 64
+	maxConcurrentIncomingFiles         = 4
+)
+
+func (c *XMPPClient) getSelfName() string {
+	c.roomsMu.Lock()
+	n := c.selfName
+	c.roomsMu.Unlock()
+	return n
+}
+
+func (c *XMPPClient) isClosed() bool {
+	c.closeMu.Lock()
+	cl := c.closed
+	c.closeMu.Unlock()
+	return cl
+}
+
+func (c *XMPPClient) trackTransferConn(conn net.Conn) bool {
+	if conn == nil {
+		return false
+	}
+	c.transferMu.Lock()
+	if c.isClosed() {
+		c.transferMu.Unlock()
+		_ = conn.Close()
+		return false
+	}
+	if c.activeTransfers == nil {
+		c.activeTransfers = make(map[net.Conn]struct{})
+	}
+	c.activeTransfers[conn] = struct{}{}
+	c.transferMu.Unlock()
+	return true
+}
+
+func (c *XMPPClient) untrackTransferConn(conn net.Conn) {
+	if conn == nil {
+		return
+	}
+	c.transferMu.Lock()
+	delete(c.activeTransfers, conn)
+	c.transferMu.Unlock()
+}
+
+func (c *XMPPClient) closeActiveTransfers() {
+	c.transferMu.Lock()
+	conns := make([]net.Conn, 0, len(c.activeTransfers))
+	for conn := range c.activeTransfers {
+		conns = append(conns, conn)
+	}
+	c.activeTransfers = nil
+	c.transferMu.Unlock()
+	for _, conn := range conns {
+		_ = conn.Close()
+	}
+}
+
+func (c *XMPPClient) acquireIncomingSlot() (func(), bool) {
+	c.incomingMu.Lock()
+	if c.incomingSem == nil {
+		c.incomingSem = make(chan struct{}, maxConcurrentIncomingFiles)
+	}
+	sem := c.incomingSem
+	c.incomingMu.Unlock()
+	select {
+	case sem <- struct{}{}:
+		return func() { <-sem }, true
+	case <-c.stopCh:
+		return nil, false
+	case <-time.After(30 * time.Second):
+		return nil, false
+	}
 }
 
 type pendingIncomingFile struct {
@@ -394,7 +476,15 @@ func roomActorLabel(from, fu string) string {
 
 var groupWireLogMu sync.Mutex
 
+func debugWireLogEnabled() bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv("OUTPOST_DEBUG_WIRE_LOG")))
+	return v == "1" || v == "true" || v == "yes"
+}
+
 func logGroupWireAttrs(dir, tag string, attrs []xml.Attr) {
+	if !debugWireLogEnabled() {
+		return
+	}
 	hasConf := false
 	for _, a := range attrs {
 		if strings.Contains(strings.ToLower(a.Value), "@conference.") {
@@ -421,6 +511,9 @@ func logGroupWireAttrs(dir, tag string, attrs []xml.Attr) {
 }
 
 func logGroupWireLine(line string) {
+	if !debugWireLogEnabled() {
+		return
+	}
 	groupWireLogMu.Lock()
 	defer groupWireLogMu.Unlock()
 	base, err := os.UserConfigDir()
@@ -428,12 +521,12 @@ func logGroupWireLine(line string) {
 		return
 	}
 	dir := filepath.Join(base, "outpost-phoenix")
-	_ = os.MkdirAll(dir, 0o755)
+	_ = os.MkdirAll(dir, 0o700)
 	p := filepath.Join(dir, "group_wire.log")
 	if fi, err := os.Stat(p); err == nil && fi.Size() > 64*1024 {
 		_ = os.Remove(p)
 	}
-	f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return
 	}
@@ -442,6 +535,9 @@ func logGroupWireLine(line string) {
 }
 
 func logFileRxLine(format string, args ...any) {
+	if !debugWireLogEnabled() {
+		return
+	}
 	groupWireLogMu.Lock()
 	defer groupWireLogMu.Unlock()
 	base, err := os.UserConfigDir()
@@ -449,12 +545,12 @@ func logFileRxLine(format string, args ...any) {
 		return
 	}
 	dir := filepath.Join(base, "outpost-phoenix")
-	_ = os.MkdirAll(dir, 0o755)
+	_ = os.MkdirAll(dir, 0o700)
 	p := filepath.Join(dir, "file_rx.log")
 	if fi, err := os.Stat(p); err == nil && fi.Size() > 256*1024 {
 		_ = os.Remove(p)
 	}
-	f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return
 	}
@@ -515,6 +611,8 @@ func DialAndLoginXMPP(creds XMPPCredentials, cb XMPPCallbacks) (*XMPPClient, err
 		cb:                 cb,
 		iqWaiters:          make(map[string]chan rawIQ),
 		incomingFiles:      make(map[string]pendingIncomingFile),
+		incomingSem:        make(chan struct{}, maxConcurrentIncomingFiles),
+		activeTransfers:    make(map[net.Conn]struct{}),
 		peerResources:      make(map[string]string),
 		joinedRooms:        make(map[string]string),
 		lastRoomTypingSent: make(map[string]time.Time),
@@ -674,7 +772,7 @@ func (c *XMPPClient) handshake(user, password string) error {
 	if c.myJID == "" {
 		c.myJID = user + "@a/om"
 	}
-	logFileRxLine("BIND jid=%s session=%s", c.myJID, c.sessionID)
+	logFileRxLine("BIND jid=%s hasSession=%v", c.myJID, c.sessionID != "")
 
 	// Session IQ: Output Messenger awaits the session result before roster/presence.
 	if err := c.sendRaw(`<iq type='set' id='sess_1'><session xmlns='urn:ietf:params:xml:ns:xmpp-session'/></iq>`); err != nil {
@@ -1379,7 +1477,7 @@ func (c *XMPPClient) replyIQGet(iq rawIQ) {
 		}
 		_ = c.sendRaw(fmt.Sprintf(
 			`<iq type='result' id='%s'><vCard xmlns='vcard-temp'><NICKNAME>%s</NICKNAME><USERNAME>%s</USERNAME><HOSTNAME>%s</HOSTNAME><OS>%s/%s</OS><OSBIT>%s</OSBIT><ROLE></ROLE><VERSION>%s</VERSION></vCard></iq>`,
-			xmlEscape("OM_"+generateHexID(6)), xmlEscape(c.selfName), xmlEscape(jidLocalPart(bareJID(c.myJID))), xmlEscape(host), xmlEscape(runtime.GOOS), xmlEscape(runtime.GOARCH), xmlEscape(osBit), xmlEscape(AppVersion),
+			xmlEscape("OM_"+generateHexID(6)), xmlEscape(c.getSelfName()), xmlEscape(jidLocalPart(bareJID(c.myJID))), xmlEscape(host), xmlEscape(runtime.GOOS), xmlEscape(runtime.GOARCH), xmlEscape(osBit), xmlEscape(AppVersion),
 		))
 		return
 	}
@@ -1523,6 +1621,20 @@ func (c *XMPPClient) handleIQ(iq rawIQ) {
 		if encSize <= 0 && iq.SI.File != nil {
 			encSize = iq.SI.File.EncFileSize
 		}
+		// Enforce incoming file auto-accept size & pending-offer caps to prevent disk/RAM DoS.
+		maxSize := maxAutoAcceptFileBytes
+		if isDownloadProfile || isDownloadRoomProfile {
+			maxSize = maxAutoAcceptProfileZipBytes
+		}
+		if iq.SI.File.Size < 0 || encSize < 0 || iq.SI.File.Size > maxSize || encSize > maxSize+aes.BlockSize || len(c.incomingFiles) >= maxPendingIncomingFiles {
+			c.incomingMu.Unlock()
+			logFileRxLine("SI REJECT limit id=%s from=%s size=%d encSize=%d pending=%d", iq.ID, iq.From, iq.SI.File.Size, encSize, len(c.incomingFiles))
+			_ = c.sendRaw(fmt.Sprintf(
+				`<iq type='error' id='%s' to='%s' from='%s'><error type='cancel'><not-acceptable xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/></error></iq>`,
+				xmlEscape(iq.ID), xmlEscape(iq.From), xmlEscape(c.myJID),
+			))
+			return
+		}
 		// Self-echo suppression (official Actions.cs:3373-3377 DM / 3294-3298 room):
 		// offers originating from our own account in another session (Outpost sending
 		// while official Output is also open, or vice versa) must not be downloaded
@@ -1544,7 +1656,7 @@ func (c *XMPPClient) handleIQ(iq rawIQ) {
 					if idx := strings.IndexByte(iq.From, '/'); idx != -1 {
 						res = iq.From[idx+1:]
 					}
-					if c.selfName != "" && res == c.selfName {
+					if sn := c.getSelfName(); sn != "" && res == sn {
 						selfEcho = true
 					}
 				} else if ownBare != "" && strings.EqualFold(bareJID(iq.From), ownBare) && !strings.EqualFold(bareJID(iq.To), ownBare) {
@@ -1939,8 +2051,8 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 	}
 
 	// Room list sync reply (cmd='44'): body is comma-separated
-	// "roomKey|updatedDate|photoKey|lastMsgDate" entries.
-	if rm.Type == "custom" && rm.Cmd == "44" && strings.TrimSpace(rm.Body) != "" {
+	// "roomKey|updatedDate|photoKey|lastMsgDate" entries (empty when user has no rooms).
+	if rm.Type == "custom" && rm.Cmd == "44" {
 		if c.cb.OnRoomListSync != nil {
 			rsid64, _ := strconv.ParseInt(strings.TrimSpace(rm.RSID), 10, 64)
 			c.cb.OnRoomListSync(rm.Body, rsid64)
@@ -2151,7 +2263,8 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 		if xe.Composing != nil && rm.Body == "" {
 			if c.cb.OnTyping != nil {
 				senderNick := roomSenderName(rm, isRoom)
-				if !(isRoom && senderNick != "" && c.selfName != "" && strings.EqualFold(senderNick, strings.TrimSpace(c.selfName))) {
+				sn := strings.TrimSpace(c.getSelfName())
+				if !(isRoom && senderNick != "" && sn != "" && strings.EqualFold(senderNick, sn)) {
 					c.cb.OnTyping(XMPPTypingEvent{FromJID: bareFrom, SenderName: senderNick, IsRoom: isRoom, Typing: true})
 				}
 			}
@@ -2160,7 +2273,8 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 		if (xe.Paused != nil || xe.Active != nil || xe.Inactive != nil || xe.Gone != nil) && rm.Body == "" {
 			if c.cb.OnTyping != nil {
 				senderNick := roomSenderName(rm, isRoom)
-				isSelf := isRoom && senderNick != "" && c.selfName != "" && strings.EqualFold(senderNick, strings.TrimSpace(c.selfName))
+				sn := strings.TrimSpace(c.getSelfName())
+				isSelf := isRoom && senderNick != "" && sn != "" && strings.EqualFold(senderNick, sn)
 				if !isSelf {
 					c.cb.OnTyping(XMPPTypingEvent{FromJID: bareFrom, SenderName: senderNick, IsRoom: isRoom, Typing: false})
 				}
@@ -2172,7 +2286,8 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 	if rm.Composing != nil && rm.Body == "" {
 		if c.cb.OnTyping != nil {
 			senderNick := roomSenderName(rm, isRoom)
-			if !(isRoom && senderNick != "" && c.selfName != "" && strings.EqualFold(senderNick, strings.TrimSpace(c.selfName))) {
+			sn := strings.TrimSpace(c.getSelfName())
+			if !(isRoom && senderNick != "" && sn != "" && strings.EqualFold(senderNick, sn)) {
 				c.cb.OnTyping(XMPPTypingEvent{FromJID: bareFrom, SenderName: senderNick, IsRoom: isRoom, Typing: true})
 			}
 		}
@@ -2224,7 +2339,8 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 				isSelfEcho := false
 				if isRoom {
 					myUID := jidLocalPart(c.myJID)
-					if senderNick != "" && ((c.selfName != "" && strings.EqualFold(senderNick, strings.TrimSpace(c.selfName))) || (myUID != "" && strings.EqualFold(senderNick, myUID))) {
+					sn := strings.TrimSpace(c.getSelfName())
+					if senderNick != "" && ((sn != "" && strings.EqualFold(senderNick, sn)) || (myUID != "" && strings.EqualFold(senderNick, myUID))) {
 						isSelfEcho = true
 					} else if senderNick == "" {
 						c.roomsMu.Lock()
@@ -2283,6 +2399,7 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 
 	// For MUC groupchat, Output Messenger's server sends from='<roomBare>' and puts the sender's
 	// ServerUserID in attribute fu='<uid>' (or occasionally '/<nick>' on MUC resource).
+	selfName := c.getSelfName()
 	senderName := jidLocalPart(rm.From)
 	if isRoom {
 		if idx := strings.IndexByte(rm.From, '/'); idx != -1 && idx+1 < len(rm.From) {
@@ -2298,12 +2415,12 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 		}
 		myUID := jidLocalPart(c.myJID)
 		if !isOutgoing && ((myUID != "" && strings.EqualFold(strings.TrimSpace(senderName), myUID)) ||
-			(c.selfName != "" && strings.EqualFold(strings.TrimSpace(senderName), strings.TrimSpace(c.selfName)))) {
+			(selfName != "" && strings.EqualFold(strings.TrimSpace(senderName), strings.TrimSpace(selfName)))) {
 			isOutgoing = true
 		}
 	}
 	if isOutgoing {
-		senderName = c.selfName
+		senderName = selfName
 	}
 
 	// Vote tally stanza: <message ... vm='<vote>'> with an empty body updates
@@ -2338,7 +2455,7 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 		UserID:            srvID,
 		Type:              "R",
 		From:              senderName,
-		To:                c.selfName,
+		To:                selfName,
 		ChatKey:           peerJID,
 		GroupChatKey:      "",
 		IsChatroom:        isRoom,
@@ -2556,7 +2673,7 @@ func (c *XMPPClient) CreateGroupChat(roomJID, roomName, ownerID string, memberUs
 	if bare == "" {
 		return errors.New("missing room JID")
 	}
-	nick := strings.TrimSpace(c.selfName)
+	nick := strings.TrimSpace(c.getSelfName())
 	if nick == "" {
 		nick = jidLocalPart(c.myJID)
 	}
@@ -2610,7 +2727,7 @@ func (c *XMPPClient) RemoveGroupChatMember(roomJID, memberNick string) error {
 	if bare == "" {
 		return errors.New("missing room JID")
 	}
-	nick := strings.TrimSpace(c.selfName)
+	nick := strings.TrimSpace(c.getSelfName())
 	if nick == "" {
 		nick = jidLocalPart(c.myJID)
 	}
@@ -2813,7 +2930,7 @@ func (c *XMPPClient) SendPinMessage(toJID string, isRoom bool, payloadJSON strin
 		`<message id='%s' to='%s'%s type='custom' mt='5' cmd='%s'%s%s><body>%s</body></message>`,
 		xmlEscape(id), xmlEscape(target), fromAttr, cmd, roomAttr, remoteExtra, xmlTextEscape(payloadJSON),
 	)
-	logFileRxLine("PINTX cmd=%s to=%s body=%s", cmd, target, payloadJSON)
+	logFileRxLine("PINTX cmd=%s to=%s bodyLen=%d", cmd, target, len(payloadJSON))
 	return c.sendRaw(stanza)
 }
 
@@ -2878,8 +2995,8 @@ func (c *XMPPClient) SendReaction(toJID, origMsgID, emoji, tableName string, isR
 	if isRoom {
 		msgType = "groupchat"
 		extra = ` chatroom='1'`
-		if !strings.Contains(target, "/") && c.selfName != "" {
-			target = target + "/" + c.selfName
+		if sn := c.getSelfName(); !strings.Contains(target, "/") && sn != "" {
+			target = target + "/" + sn
 		}
 	}
 	if isRoom && rsid > 0 {
@@ -3009,7 +3126,7 @@ func (c *XMPPClient) roomTypingStanza(roomJID string, rsid int64) string {
 // roomOccupantNick is the name this session joined the room under, which is also
 // what the room puts in the resource of relayed stanzas.
 func (c *XMPPClient) roomOccupantNick() string {
-	if n := strings.TrimSpace(c.selfName); n != "" {
+	if n := strings.TrimSpace(c.getSelfName()); n != "" {
 		return strings.NewReplacer("/", " ", "\n", " ", "\r", " ").Replace(n)
 	}
 	return jidLocalPart(c.myJID)
@@ -3031,8 +3148,8 @@ func (c *XMPPClient) SendStarMessage(toJID, messageID, msgType, body, dt string,
 		extra = ` chatroom='1'`
 		if res != "" {
 			target = target + "/" + res
-		} else if c.selfName != "" {
-			target = target + "/" + c.selfName
+		} else if sn := c.getSelfName(); sn != "" {
+			target = target + "/" + sn
 		}
 	}
 	attrs := fmt.Sprintf(`id='%s' to='%s' from='%s' type='star'%s`, xmlEscape(messageID), xmlEscape(target), xmlEscape(c.myJID), extra)
@@ -3424,7 +3541,13 @@ func (c *XMPPClient) sendFileInternal(toJID, filePath, caption string, isRoom, n
 	if err != nil {
 		return "", fmt.Errorf("could not connect to file streamhost %s: %w", addr, err)
 	}
-	defer sock.Close()
+	if !c.trackTransferConn(sock) {
+		return "", errors.New("client disconnected during file transfer")
+	}
+	defer func() {
+		c.untrackTransferConn(sock)
+		_ = sock.Close()
+	}()
 	_ = sock.SetDeadline(time.Now().Add(60 * time.Second))
 
 	// SOCKS5 greeting: version 5, 1 method, no-auth (0x00)
@@ -3504,29 +3627,72 @@ func decryptOMEncryptedFile(srcPath, dstPath, encKey string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	raw, err := os.ReadFile(srcPath)
+	src, err := os.Open(srcPath)
 	if err != nil {
 		return 0, err
 	}
-	if len(raw) == 0 || len(raw)%aes.BlockSize != 0 {
-		return 0, fmt.Errorf("invalid ciphertext length: %d", len(raw))
-	}
-	plain := make([]byte, len(raw))
-	cipher.NewCBCDecrypter(block, iv).CryptBlocks(plain, raw)
-	pad := int(plain[len(plain)-1])
-	if pad < 1 || pad > aes.BlockSize || pad > len(plain) {
-		return 0, fmt.Errorf("invalid PKCS7 padding: %d", pad)
-	}
-	for i := len(plain) - pad; i < len(plain); i++ {
-		if plain[i] != byte(pad) {
-			return 0, fmt.Errorf("corrupt PKCS7 padding")
-		}
-	}
-	plain = plain[:len(plain)-pad]
-	if err := os.WriteFile(dstPath, plain, 0o644); err != nil {
+	defer src.Close()
+	info, err := src.Stat()
+	if err != nil {
 		return 0, err
 	}
-	return int64(len(plain)), nil
+	total := info.Size()
+	if total <= 0 || total%aes.BlockSize != 0 {
+		return 0, fmt.Errorf("invalid ciphertext length: %d", total)
+	}
+	dst, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return 0, err
+	}
+	cleanup := true
+	defer func() {
+		_ = dst.Close()
+		if cleanup {
+			_ = os.Remove(dstPath)
+		}
+	}()
+
+	const chunkSize = 64 * 1024 // multiple of aes.BlockSize (16)
+	buf := make([]byte, chunkSize)
+	mode := cipher.NewCBCDecrypter(block, iv)
+	var written int64
+	remaining := total
+	for remaining > 0 {
+		toRead := int64(len(buf))
+		if remaining < toRead {
+			toRead = remaining
+		}
+		if _, err := io.ReadFull(src, buf[:toRead]); err != nil {
+			return 0, err
+		}
+		remaining -= toRead
+		mode.CryptBlocks(buf[:toRead], buf[:toRead])
+		out := buf[:toRead]
+		if remaining == 0 {
+			pad := int(out[len(out)-1])
+			if pad < 1 || pad > aes.BlockSize || pad > len(out) {
+				return 0, fmt.Errorf("invalid PKCS7 padding: %d", pad)
+			}
+			for i := len(out) - pad; i < len(out); i++ {
+				if out[i] != byte(pad) {
+					return 0, fmt.Errorf("corrupt PKCS7 padding")
+				}
+			}
+			out = out[:len(out)-pad]
+		}
+		if len(out) > 0 {
+			n, err := dst.Write(out)
+			if err != nil {
+				return 0, err
+			}
+			written += int64(n)
+		}
+	}
+	if err := dst.Close(); err != nil {
+		return 0, err
+	}
+	cleanup = false
+	return written, nil
 }
 
 // omSSLRelayConnect implements Output Messenger's OM.File.SSLFileRouter handshake on the TLS relay port (15122 for outpost-server):
@@ -3566,7 +3732,16 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 		logFileRxLine("BS MISS sid=%s (no pending SI)", sid)
 		return
 	}
-	logFileRxLine("BS HIT sid=%s hash=%s room=%v offline=%v size=%d socksDstPending=%s", sid, pending.Hash, pending.IsRoom, pending.IsOffline, pending.Size, pending.Hash)
+	releaseSlot, slotOK := c.acquireIncomingSlot()
+	if !slotOK {
+		_ = c.sendRaw(fmt.Sprintf(
+			`<iq type='error' id='%s' to='%s' from='%s'><error type='wait'><resource-constraint xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/></error></iq>`,
+			xmlEscape(iq.ID), xmlEscape(iq.From), xmlEscape(c.myJID),
+		))
+		return
+	}
+	defer releaseSlot()
+	logFileRxLine("BS HIT sid=%s hash=%s room=%v offline=%v size=%d", sid, pending.Hash, pending.IsRoom, pending.IsOffline, pending.Size)
 
 	// Order streamhosts:
 	// 1. Server relay (non-SSL 15135 first, then OM SSLFileRouter 15122) — avoids 20s stalls on unreachable peer LAN IPs
@@ -3656,7 +3831,7 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 		if pending.IsRoom {
 			cbit = "1"
 		}
-		socksDst = strings.Join([]string{dstHash, bareJID(c.myJID), c.selfName, iq.From, text, pending.FileName, newHashTok, cbit, encField, pending.MessageID}, "||")
+		socksDst = strings.Join([]string{dstHash, bareJID(c.myJID), c.getSelfName(), iq.From, text, pending.FileName, newHashTok, cbit, encField, pending.MessageID}, "||")
 	}
 
 	var sock net.Conn
@@ -3753,15 +3928,21 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 	}
 
 	if sock == nil {
-		logFileRxLine("BS FAIL all hosts unreachable socksDst=%s hostsTried=%d", socksDst, len(orderedHosts))
+		logFileRxLine("BS FAIL all hosts unreachable hash=%s hostsTried=%d", dstHash, len(orderedHosts))
 		_ = c.sendRaw(fmt.Sprintf(
 			`<iq type='error' id='%s' to='%s' from='%s'><error type='cancel'><item-not-found xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/></error></iq>`,
 			xmlEscape(iq.ID), xmlEscape(iq.From), xmlEscape(c.myJID),
 		))
 		return
 	}
-	defer sock.Close()
-	logFileRxLine("BS CONNECTED usedJID=%s socksDst=%s", usedJID, socksDst)
+	if !c.trackTransferConn(sock) {
+		return
+	}
+	defer func() {
+		c.untrackTransferConn(sock)
+		_ = sock.Close()
+	}()
+	logFileRxLine("BS CONNECTED usedJID=%s hash=%s", usedJID, dstHash)
 
 	// Notify initiator that we connected to the streamhost (include hash, offline='true', chatroom='1' matching OM.File.dll SendStreamHostUsedResponse)
 	extraAttrs := ""
@@ -3790,13 +3971,13 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 			return
 		}
 		_ = sock.SetDeadline(time.Now().Add(2 * time.Minute))
-		var reader io.Reader = sock
-		if pending.Size > 0 {
-			reader = io.LimitReader(sock, pending.Size)
+		maxZipRead := maxAutoAcceptProfileZipBytes
+		if pending.Size > 0 && pending.Size < maxZipRead {
+			maxZipRead = pending.Size
 		}
-		written, copyErr := io.Copy(f, reader)
+		written, copyErr := io.Copy(f, io.LimitReader(sock, maxZipRead+1))
 		_ = f.Close()
-		if copyErr != nil || written == 0 || (pending.Size > 0 && written < pending.Size) {
+		if copyErr != nil || written == 0 || written > maxAutoAcceptProfileZipBytes || (pending.Size > 0 && written != pending.Size) {
 			_ = os.Remove(tmpZip)
 			return
 		}
@@ -3815,13 +3996,13 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 			return
 		}
 		_ = sock.SetDeadline(time.Now().Add(2 * time.Minute))
-		var reader io.Reader = sock
-		if pending.Size > 0 {
-			reader = io.LimitReader(sock, pending.Size)
+		maxZipRead := maxAutoAcceptProfileZipBytes
+		if pending.Size > 0 && pending.Size < maxZipRead {
+			maxZipRead = pending.Size
 		}
-		written, copyErr := io.Copy(f, reader)
+		written, copyErr := io.Copy(f, io.LimitReader(sock, maxZipRead+1))
 		_ = f.Close()
-		if copyErr != nil || written == 0 || (pending.Size > 0 && written < pending.Size) {
+		if copyErr != nil || written == 0 || written > maxAutoAcceptProfileZipBytes || (pending.Size > 0 && written != pending.Size) {
 			logFileRxLine("ROOMPHOTO zip copyfail written=%d size=%d err=%v", written, pending.Size, copyErr)
 			_ = os.Remove(tmpZip)
 			return
@@ -3866,13 +4047,17 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 		return
 	}
 	_ = sock.SetDeadline(time.Now().Add(5 * time.Minute))
-	var reader io.Reader = sock
-	if expectedBytes > 0 {
+	maxRead := maxAutoAcceptFileBytes + aes.BlockSize
+	if expectedBytes > 0 && expectedBytes <= maxRead {
+		maxRead = expectedBytes
+	}
+	var reader io.Reader = io.LimitReader(sock, maxRead+1)
+	if expectedBytes > 0 && expectedBytes <= maxAutoAcceptFileBytes+aes.BlockSize {
 		reader = io.LimitReader(sock, expectedBytes)
 	}
 	written, copyErr := io.Copy(f, reader)
 	_ = f.Close()
-	if copyErr != nil || written == 0 || (expectedBytes > 0 && written < expectedBytes) {
+	if copyErr != nil || written == 0 || written > maxAutoAcceptFileBytes+aes.BlockSize || (expectedBytes > 0 && written < expectedBytes) {
 		logFileRxLine("BS COPYFAIL written=%d expected=%d enc=%v copyErr=%v", written, expectedBytes, isEncrypted, copyErr)
 		_ = os.Remove(tmpPath)
 		return
@@ -3951,11 +4136,12 @@ func (c *XMPPClient) receiveBytestreamFile(iq rawIQ) {
 			fromName = strings.TrimSpace(pending.FromJID[idx+1:])
 		}
 	}
-	toName := c.selfName
+	selfName := c.getSelfName()
+	toName := selfName
 	if isOutgoing {
 		msgType = "S"
 		fileMode = "file sent"
-		fromName = c.selfName
+		fromName = selfName
 		toName = jidLocalPart(peerJID)
 	}
 	baseName := filepath.Base(outPath)
@@ -4029,7 +4215,14 @@ func (c *XMPPClient) BroadcastPhotoKey(presenceType, show, statusText, photoKey 
 		fmt.Fprintf(&b, "<show>%s</show>", xmlEscape(show))
 	}
 	fmt.Fprintf(&b, "<status>%s</status>", xmlEscape(statusText))
-	b.WriteString("<priority>5</priority></presence>")
+	b.WriteString("<priority>5</priority>")
+	pk := strings.TrimSpace(photoKey)
+	if pk != "" {
+		fmt.Fprintf(&b, "<x xmlns='vcard-temp:x:update'><photo>%s</photo></x>", xmlEscape(pk))
+	} else {
+		b.WriteString("<x xmlns='vcard-temp:x:update'><photo/></x>")
+	}
+	b.WriteString("</presence>")
 	return c.sendRaw(b.String())
 }
 
@@ -4312,7 +4505,13 @@ func (c *XMPPClient) uploadProfilePhotoTo(toJID, filePath string, isRoom bool) e
 	if err != nil {
 		return fmt.Errorf("could not connect to streamhost %s: %w", addr, err)
 	}
-	defer sock.Close()
+	if !c.trackTransferConn(sock) {
+		return errors.New("client disconnected during profile upload")
+	}
+	defer func() {
+		c.untrackTransferConn(sock)
+		_ = sock.Close()
+	}()
 	if err := socks5Connect(sock, initHash); err != nil {
 		logFileRxLine("ROOMUPLOAD socks failed room=%v err=%v", isRoom, err)
 		return err
@@ -4346,6 +4545,8 @@ func (c *XMPPClient) handleDisconnect(err error) {
 	close(c.stopCh)
 	c.closeMu.Unlock()
 
+	c.closeActiveTransfers()
+
 	c.writeMu.Lock()
 	if c.conn != nil {
 		_ = c.conn.Close()
@@ -4353,7 +4554,7 @@ func (c *XMPPClient) handleDisconnect(err error) {
 	c.writeMu.Unlock()
 
 	if c.cb.OnDisconnected != nil {
-		c.cb.OnDisconnected(err)
+		c.cb.OnDisconnected(c, err)
 	}
 }
 
@@ -4367,6 +4568,7 @@ func (c *XMPPClient) Close() {
 	close(c.stopCh)
 	c.closeMu.Unlock()
 
+	c.closeActiveTransfers()
 	_ = c.sendRaw("</stream:stream>")
 	c.writeMu.Lock()
 	if c.conn != nil {

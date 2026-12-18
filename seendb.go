@@ -44,29 +44,68 @@ func seenDBPath(profileDir string) string {
 	return filepath.Join(profileDir, "outpost_seen.db3")
 }
 
-func openSeenDB(profileDir string) (*sql.DB, error) {
+func withSeenDB(profileDir string, create bool, fn func(*sql.DB) error) error {
 	if strings.TrimSpace(profileDir) == "" {
-		return nil, os.ErrNotExist
+		return os.ErrNotExist
 	}
-	if err := os.MkdirAll(profileDir, 0o755); err != nil {
-		return nil, err
+	dbPath := filepath.Clean(seenDBPath(profileDir))
+	seenDBMu.Lock()
+	defer seenDBMu.Unlock()
+
+	if !create {
+		if _, err := os.Stat(dbPath); err != nil {
+			return err
+		}
+	} else {
+		if err := os.MkdirAll(profileDir, 0o755); err != nil {
+			return err
+		}
 	}
-	db, err := sql.Open("sqlite", seenDBPath(profileDir)+"?_busy_timeout=2000")
-	if err != nil {
-		return nil, err
+
+	var db *sql.DB
+	if isPooledDBPath(dbPath) {
+		if seenDBConn != nil && strings.EqualFold(seenDBConnPath, dbPath) {
+			db = seenDBConn
+		} else {
+			if seenDBConn != nil {
+				_ = seenDBConn.Close()
+				seenDBConn = nil
+				seenDBConnPath = ""
+			}
+			var err error
+			db, err = openSQLiteDirect(dbPath)
+			if err != nil {
+				return err
+			}
+			seenDBConn = db
+			seenDBConnPath = dbPath
+		}
+	} else {
+		if _, err := os.Stat(dbPath); err != nil {
+			delete(seenDBInited, dbPath)
+		}
+		var err error
+		db, err = openSQLiteDirect(dbPath)
+		if err != nil {
+			return err
+		}
+		defer db.Close()
 	}
-	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS room_seen (
-		room_key TEXT NOT NULL,
-		message_id TEXT NOT NULL,
-		reader TEXT NOT NULL,
-		seen_at TEXT NOT NULL,
-		PRIMARY KEY (room_key, message_id, reader)
-	)`)
-	if err != nil {
-		db.Close()
-		return nil, err
+
+	if create && !seenDBInited[dbPath] {
+		_, err := db.Exec(`CREATE TABLE IF NOT EXISTS room_seen (
+			room_key TEXT NOT NULL,
+			message_id TEXT NOT NULL,
+			reader TEXT NOT NULL,
+			seen_at TEXT NOT NULL,
+			PRIMARY KEY (room_key, message_id, reader)
+		)`)
+		if err != nil {
+			return err
+		}
+		seenDBInited[dbPath] = true
 	}
-	return db, nil
+	return fn(db)
 }
 
 // recordRoomSeen appends one displayed receipt. Idempotent per reader.
@@ -77,15 +116,13 @@ func recordRoomSeen(profileDir, roomKey, messageID, reader string) {
 	if roomKey == "" || messageID == "" || reader == "" || strings.Contains(reader, "@") {
 		return
 	}
-	db, err := openSeenDB(profileDir)
-	if err != nil {
-		return
-	}
-	defer db.Close()
-	_, _ = db.Exec(
-		`INSERT OR IGNORE INTO room_seen (room_key, message_id, reader, seen_at) VALUES (?, ?, ?, ?)`,
-		roomKey, messageID, reader, time.Now().Format("2006-01-02 15:04:05"),
-	)
+	_ = withSeenDB(profileDir, true, func(db *sql.DB) error {
+		_, err := db.Exec(
+			`INSERT OR IGNORE INTO room_seen (room_key, message_id, reader, seen_at) VALUES (?, ?, ?, ?)`,
+			roomKey, messageID, reader, time.Now().Format("2006-01-02 15:04:05"),
+		)
+		return err
+	})
 }
 
 // loadRoomSeenReaders returns "room|message" (both lowercased) -> readers in
@@ -95,37 +132,32 @@ func loadRoomSeenReaders(profileDir string) map[string][]string {
 	if strings.TrimSpace(profileDir) == "" {
 		return out
 	}
-	if _, err := os.Stat(seenDBPath(profileDir)); err != nil {
-		return out
-	}
-	db, err := sql.Open("sqlite", seenDBPath(profileDir)+"?_busy_timeout=2000")
-	if err != nil {
-		return out
-	}
-	defer db.Close()
-	rows, err := db.Query(`SELECT room_key, message_id, reader FROM room_seen ORDER BY seen_at, rowid`)
-	if err != nil {
-		return out
-	}
-	defer rows.Close()
-	seen := map[string]bool{}
-	for rows.Next() {
-		var room, msg, reader string
-		if err := rows.Scan(&room, &msg, &reader); err != nil {
-			continue
+	_ = withSeenDB(profileDir, false, func(db *sql.DB) error {
+		rows, err := db.Query(`SELECT room_key, message_id, reader FROM room_seen ORDER BY seen_at, rowid`)
+		if err != nil {
+			return err
 		}
-		reader = strings.TrimSpace(reader)
-		if reader == "" {
-			continue
+		defer rows.Close()
+		seen := map[string]bool{}
+		for rows.Next() {
+			var room, msg, reader string
+			if err := rows.Scan(&room, &msg, &reader); err != nil {
+				continue
+			}
+			reader = strings.TrimSpace(reader)
+			if reader == "" {
+				continue
+			}
+			key := strings.ToLower(strings.TrimSpace(room)) + "|" + strings.ToLower(strings.TrimSpace(msg))
+			dedupe := key + "|" + strings.ToLower(reader)
+			if seen[dedupe] {
+				continue
+			}
+			seen[dedupe] = true
+			out[key] = append(out[key], reader)
 		}
-		key := strings.ToLower(strings.TrimSpace(room)) + "|" + strings.ToLower(strings.TrimSpace(msg))
-		dedupe := key + "|" + strings.ToLower(reader)
-		if seen[dedupe] {
-			continue
-		}
-		seen[dedupe] = true
-		out[key] = append(out[key], reader)
-	}
+		return nil
+	})
 	return out
 }
 

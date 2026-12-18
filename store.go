@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	xdraw "golang.org/x/image/draw"
 	_ "image/gif"
@@ -432,17 +433,11 @@ func getOMDBSetting(profileDir, typ string) string {
 	if strings.TrimSpace(profileDir) == "" || strings.TrimSpace(typ) == "" {
 		return ""
 	}
-	dbPath := filepath.Join(profileDir, "OM.db3")
-	if _, err := os.Stat(dbPath); err != nil {
-		return ""
-	}
-	db, err := sql.Open("sqlite", dbPath+"?_busy_timeout=2000")
-	if err != nil {
-		return ""
-	}
-	defer db.Close()
 	var v string
-	_ = db.QueryRow(`SELECT COALESCE(value,'') FROM om_settings WHERE type = ? LIMIT 1`, typ).Scan(&v)
+	_ = withOMDB(profileDir, func(db *sql.DB) error {
+		_ = db.QueryRow(`SELECT COALESCE(value,'') FROM om_settings WHERE type = ? LIMIT 1`, typ).Scan(&v)
+		return nil
+	})
 	return v
 }
 
@@ -450,22 +445,41 @@ func updateOMDBPinMessage(profileDir string, serverUserID int64, roomKey string,
 	if strings.TrimSpace(profileDir) == "" {
 		return
 	}
-	dbPath := filepath.Join(profileDir, "OM.db3")
-	if _, err := os.Stat(dbPath); err != nil {
+	_ = withOMDB(profileDir, func(db *sql.DB) error {
+		if serverUserID > 0 {
+			_, _ = db.Exec(`UPDATE om_user_master SET pin_message = ? WHERE server_user_id = ?`, pin, serverUserID)
+			return nil
+		}
+		key := strings.TrimSpace(roomKey)
+		if key != "" {
+			_, _ = db.Exec(`UPDATE om_chatroom SET pin_message = ? WHERE chatroom_key = ? OR chatroom_new_key = ?`, pin, key, key)
+		}
+		return nil
+	})
+}
+
+func upsertOMDBUserExec(exec interface {
+	Exec(query string, args ...any) (sql.Result, error)
+}, c Contact) {
+	if c.ServerUserID <= 0 {
 		return
 	}
-	db, err := sql.Open("sqlite", dbPath+"?_busy_timeout=2000")
+	hidden := "0"
+	if c.IsHidden {
+		hidden = "1"
+	}
+	active := "0"
+	if c.IsActive {
+		active = "1"
+	}
+	res, err := exec.Exec(`UPDATE om_user_master SET display_name = ?, group_name = ?, new_group_name = ?, user_key = ?, personal_message = ?, pin_message = ?, is_hidden = ?, is_active = ?, rank = ?, email = COALESCE(NULLIF(?, ''), email), phone = COALESCE(NULLIF(?, ''), phone) WHERE server_user_id = ?`,
+		c.DisplayName, c.GroupName, c.GroupName, c.UserKey, c.PersonalMessage, c.PinMessage, hidden, active, c.Rank, c.Email, c.Phone, c.ServerUserID)
 	if err != nil {
 		return
 	}
-	defer db.Close()
-	if serverUserID > 0 {
-		_, _ = db.Exec(`UPDATE om_user_master SET pin_message = ? WHERE server_user_id = ?`, pin, serverUserID)
-		return
-	}
-	key := strings.TrimSpace(roomKey)
-	if key != "" {
-		_, _ = db.Exec(`UPDATE om_chatroom SET pin_message = ? WHERE chatroom_key = ? OR chatroom_new_key = ?`, pin, key, key)
+	if n, _ := res.RowsAffected(); n == 0 {
+		_, _ = exec.Exec(`INSERT INTO om_user_master (server_user_id, user_key, display_name, group_name, new_group_name, email, phone, personal_message, api_personal_message, status, is_active, is_hidden, pin_message, draft_message, rank) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?)`,
+			c.ServerUserID, c.UserKey, c.DisplayName, c.GroupName, c.GroupName, c.Email, c.Phone, c.PersonalMessage, c.Status, active, hidden, c.PinMessage, c.DraftMessage, c.Rank)
 	}
 }
 
@@ -476,85 +490,63 @@ func upsertOMDBUser(profileDir string, c Contact) {
 	if c.ServerUserID <= 0 || strings.TrimSpace(profileDir) == "" {
 		return
 	}
-	dbPath := filepath.Join(profileDir, "OM.db3")
-	if _, err := os.Stat(dbPath); err != nil {
+	_ = withOMDB(profileDir, func(db *sql.DB) error {
+		upsertOMDBUserExec(db, c)
+		return nil
+	})
+}
+
+// upsertOMDBUsersBatch persists a slice of contacts in a single transaction so
+// roster syncs do not spawn N concurrent SQLite connections.
+func upsertOMDBUsersBatch(profileDir string, contacts []Contact) {
+	if len(contacts) == 0 || strings.TrimSpace(profileDir) == "" {
 		return
 	}
-	db, err := sql.Open("sqlite", dbPath+"?_busy_timeout=2000")
-	if err != nil {
-		return
-	}
-	defer db.Close()
-	hidden := "0"
-	if c.IsHidden {
-		hidden = "1"
-	}
-	active := "0"
-	if c.IsActive {
-		active = "1"
-	}
-	res, err := db.Exec(`UPDATE om_user_master SET display_name = ?, group_name = ?, new_group_name = ?, user_key = ?, personal_message = ?, pin_message = ?, is_hidden = ?, is_active = ?, rank = ?, email = COALESCE(NULLIF(?, ''), email), phone = COALESCE(NULLIF(?, ''), phone) WHERE server_user_id = ?`,
-		c.DisplayName, c.GroupName, c.GroupName, c.UserKey, c.PersonalMessage, c.PinMessage, hidden, active, c.Rank, c.Email, c.Phone, c.ServerUserID)
-	if err != nil {
-		return
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		_, _ = db.Exec(`INSERT INTO om_user_master (server_user_id, user_key, display_name, group_name, new_group_name, email, phone, personal_message, api_personal_message, status, is_active, is_hidden, pin_message, draft_message, rank) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?)`,
-			c.ServerUserID, c.UserKey, c.DisplayName, c.GroupName, c.GroupName, c.Email, c.Phone, c.PersonalMessage, c.Status, active, hidden, c.PinMessage, c.DraftMessage, c.Rank)
-	}
+	_ = withOMDB(profileDir, func(db *sql.DB) error {
+		tx, err := db.Begin()
+		if err != nil {
+			for _, c := range contacts {
+				upsertOMDBUserExec(db, c)
+			}
+			return nil
+		}
+		for _, c := range contacts {
+			upsertOMDBUserExec(tx, c)
+		}
+		return tx.Commit()
+	})
 }
 
 func updateOMDBUserPersonalMessage(profileDir string, serverUserID int64, pmsg string) {
 	if serverUserID <= 0 || strings.TrimSpace(profileDir) == "" {
 		return
 	}
-	dbPath := filepath.Join(profileDir, "OM.db3")
-	if _, err := os.Stat(dbPath); err != nil {
-		return
-	}
-	db, err := sql.Open("sqlite", dbPath+"?_busy_timeout=2000")
-	if err != nil {
-		return
-	}
-	defer db.Close()
-	_, _ = db.Exec(`UPDATE om_user_master SET personal_message = ? WHERE server_user_id = ?`, pmsg, serverUserID)
+	_ = withOMDB(profileDir, func(db *sql.DB) error {
+		_, _ = db.Exec(`UPDATE om_user_master SET personal_message = ? WHERE server_user_id = ?`, pmsg, serverUserID)
+		return nil
+	})
 }
 
 func upsertOMDBSetting(profileDir, typ, val string) {
 	if strings.TrimSpace(profileDir) == "" || strings.TrimSpace(typ) == "" {
 		return
 	}
-	dbPath := filepath.Join(profileDir, "OM.db3")
-	if _, err := os.Stat(dbPath); err != nil {
-		return
-	}
-	db, err := sql.Open("sqlite", dbPath+"?_busy_timeout=2000")
-	if err != nil {
-		return
-	}
-	defer db.Close()
-	res, err := db.Exec(`UPDATE om_settings SET value = ? WHERE type = ?`, val, typ)
-	if err != nil {
-		return
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		_, _ = db.Exec(`INSERT INTO om_settings (type, value) VALUES (?, ?)`, typ, val)
-	}
+	_ = withOMDB(profileDir, func(db *sql.DB) error {
+		res, err := db.Exec(`UPDATE om_settings SET value = ? WHERE type = ?`, val, typ)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			_, _ = db.Exec(`INSERT INTO om_settings (type, value) VALUES (?, ?)`, typ, val)
+		}
+		return nil
+	})
 }
 
 func updateOMDBChatRoomMeta(profileDir, roomKey string, notification bool, dt string, remote bool, rsid int64) {
 	if strings.TrimSpace(profileDir) == "" || strings.TrimSpace(roomKey) == "" {
 		return
 	}
-	dbPath := filepath.Join(profileDir, "OM.db3")
-	if _, err := os.Stat(dbPath); err != nil {
-		return
-	}
-	db, err := sql.Open("sqlite", dbPath+"?_busy_timeout=2000")
-	if err != nil {
-		return
-	}
-	defer db.Close()
 	n := "0"
 	if notification {
 		n = "1"
@@ -564,70 +556,95 @@ func updateOMDBChatRoomMeta(profileDir, roomKey string, notification bool, dt st
 		r = "1"
 	}
 	key := strings.TrimSpace(roomKey)
-	_, _ = db.Exec(`UPDATE om_chatroom SET chatroom_notification = ?, updated_date = COALESCE(NULLIF(?, ''), updated_date), is_remote_server = ?, remote_server_id = ? WHERE chatroom_key = ? OR chatroom_new_key = ?`, n, strings.TrimSpace(dt), r, strconv.FormatInt(rsid, 10), key, key)
+	_ = withOMDB(profileDir, func(db *sql.DB) error {
+		_, _ = db.Exec(`UPDATE om_chatroom SET chatroom_notification = ?, updated_date = COALESCE(NULLIF(?, ''), updated_date), is_remote_server = ?, remote_server_id = ? WHERE chatroom_key = ? OR chatroom_new_key = ?`, n, strings.TrimSpace(dt), r, strconv.FormatInt(rsid, 10), key, key)
+		return nil
+	})
 }
 
 func deleteOMDBChatRoom(profileDir string, chatroomID int64, key string) {
 	if strings.TrimSpace(profileDir) == "" {
 		return
 	}
-	dbPath := filepath.Join(profileDir, "OM.db3")
-	if _, err := os.Stat(dbPath); err != nil {
-		return
-	}
-	db, err := sql.Open("sqlite", dbPath+"?_busy_timeout=2000")
-	if err != nil {
-		return
-	}
-	defer db.Close()
-	if chatroomID > 0 {
-		_, _ = db.Exec(`DELETE FROM om_chatroom WHERE chatroom_id = ?`, chatroomID)
-		return
-	}
-	k := strings.TrimSpace(key)
-	if k != "" {
-		_, _ = db.Exec(`DELETE FROM om_chatroom WHERE chatroom_key = (? COLLATE NOCASE) OR chatroom_new_key = (? COLLATE NOCASE)`, k, k)
-	}
+	_ = withOMDB(profileDir, func(db *sql.DB) error {
+		if chatroomID > 0 {
+			_, _ = db.Exec(`DELETE FROM om_chatroom_user WHERE chatroom_id = ?`, chatroomID)
+			_, _ = db.Exec(`DELETE FROM om_chatroom WHERE chatroom_id = ?`, chatroomID)
+			return nil
+		}
+		k := strings.TrimSpace(key)
+		if k != "" {
+			_, _ = db.Exec(`DELETE FROM om_chatroom_user WHERE chatroom_id IN (SELECT chatroom_id FROM om_chatroom WHERE chatroom_key = (? COLLATE NOCASE) OR chatroom_new_key = (? COLLATE NOCASE))`, k, k)
+			_, _ = db.Exec(`DELETE FROM om_chatroom WHERE chatroom_key = (? COLLATE NOCASE) OR chatroom_new_key = (? COLLATE NOCASE)`, k, k)
+		}
+		return nil
+	})
 }
 
 func deleteOMDBChatRoomMember(profileDir string, chatroomID int64, key string, serverUserID int64) {
 	if strings.TrimSpace(profileDir) == "" || serverUserID <= 0 {
 		return
 	}
-	dbPath := filepath.Join(profileDir, "OM.db3")
-	if _, err := os.Stat(dbPath); err != nil {
-		return
-	}
-	db, err := sql.Open("sqlite", dbPath+"?_busy_timeout=2000")
-	if err != nil {
-		return
-	}
-	defer db.Close()
-	if chatroomID > 0 {
-		_, _ = db.Exec(`DELETE FROM om_chatroom_user WHERE server_user_id = ? AND chatroom_id = ?`, serverUserID, chatroomID)
-		return
-	}
-	k := strings.TrimSpace(key)
-	if k != "" {
-		_, _ = db.Exec(`DELETE FROM om_chatroom_user WHERE server_user_id = ? AND chatroom_id IN (SELECT chatroom_id FROM om_chatroom WHERE chatroom_key = (? COLLATE NOCASE) OR chatroom_new_key = (? COLLATE NOCASE))`, serverUserID, k, k)
-	}
+	_ = withOMDB(profileDir, func(db *sql.DB) error {
+		if chatroomID > 0 {
+			_, _ = db.Exec(`DELETE FROM om_chatroom_user WHERE server_user_id = ? AND chatroom_id = ?`, serverUserID, chatroomID)
+			return nil
+		}
+		k := strings.TrimSpace(key)
+		if k != "" {
+			_, _ = db.Exec(`DELETE FROM om_chatroom_user WHERE server_user_id = ? AND chatroom_id IN (SELECT chatroom_id FROM om_chatroom WHERE chatroom_key = (? COLLATE NOCASE) OR chatroom_new_key = (? COLLATE NOCASE))`, serverUserID, k, k)
+		}
+		return nil
+	})
 }
 
 func updateOMDBChatRoomPhotoKey(profileDir, roomKey, photoKey string) {
 	if strings.TrimSpace(profileDir) == "" || strings.TrimSpace(roomKey) == "" {
 		return
 	}
-	dbPath := filepath.Join(profileDir, "OM.db3")
-	if _, err := os.Stat(dbPath); err != nil {
-		return
-	}
-	db, err := sql.Open("sqlite", dbPath+"?_busy_timeout=2000")
-	if err != nil {
-		return
-	}
-	defer db.Close()
 	key := strings.TrimSpace(roomKey)
-	_, _ = db.Exec(`UPDATE om_chatroom SET photo_key = ? WHERE chatroom_key = ? OR chatroom_new_key = ?`, strings.TrimSpace(photoKey), key, key)
+	_ = withOMDB(profileDir, func(db *sql.DB) error {
+		_, _ = db.Exec(`UPDATE om_chatroom SET photo_key = ? WHERE chatroom_key = ? OR chatroom_new_key = ?`, strings.TrimSpace(photoKey), key, key)
+		return nil
+	})
+}
+
+func updateOMDBChatRoomName(profileDir, roomKey, name string) {
+	key := strings.TrimSpace(roomKey)
+	name = strings.TrimSpace(name)
+	if strings.TrimSpace(profileDir) == "" || key == "" || name == "" {
+		return
+	}
+	_ = withOMDB(profileDir, func(db *sql.DB) error {
+		_, _ = db.Exec(`UPDATE om_chatroom SET chatroom_name = ?, chatroom_new_name = ? WHERE chatroom_key = (? COLLATE NOCASE) OR chatroom_new_key = (? COLLATE NOCASE)`, name, name, key, key)
+		return nil
+	})
+}
+
+func replaceOMDBChatRoomMembers(profileDir, roomKey string, members []ChatroomMember) {
+	key := strings.TrimSpace(roomKey)
+	if strings.TrimSpace(profileDir) == "" || key == "" {
+		return
+	}
+	_ = withOMDB(profileDir, func(db *sql.DB) error {
+		var roomID int64
+		if err := db.QueryRow(`SELECT chatroom_id FROM om_chatroom WHERE chatroom_key = (? COLLATE NOCASE) OR chatroom_new_key = (? COLLATE NOCASE) LIMIT 1`, key, key).Scan(&roomID); err != nil || roomID <= 0 {
+			return err
+		}
+		tx, err := db.Begin()
+		if err != nil {
+			_, _ = db.Exec(`DELETE FROM om_chatroom_user WHERE chatroom_id = ?`, roomID)
+			for _, m := range members {
+				insertOMDBChatRoomMemberExec(db, roomID, m)
+			}
+			return nil
+		}
+		_, _ = tx.Exec(`DELETE FROM om_chatroom_user WHERE chatroom_id = ?`, roomID)
+		for _, m := range members {
+			insertOMDBChatRoomMemberExec(tx, roomID, m)
+		}
+		return tx.Commit()
+	})
 }
 
 // insertOMDBChatRoom persists a chatroom (and its members, when provided)
@@ -642,91 +659,89 @@ func insertOMDBChatRoom(profileDir string, room Chatroom) int64 {
 	if strings.TrimSpace(profileDir) == "" || key == "" {
 		return 0
 	}
-	dbPath := filepath.Join(profileDir, "OM.db3")
-	if _, err := os.Stat(dbPath); err != nil {
-		return 0
-	}
-	db, err := sql.Open("sqlite", dbPath+"?_busy_timeout=2000")
-	if err != nil {
-		return 0
-	}
-	defer db.Close()
+	var resultID int64
+	_ = withOMDB(profileDir, func(db *sql.DB) error {
+		newKey := strings.TrimSpace(room.NewKey)
+		if newKey == "" {
+			newKey = key
+		}
+		name := strings.TrimSpace(room.Name)
+		if name == "" {
+			name = jidLocalPart(key)
+		}
+		if name == "" {
+			name = key
+		}
+		adminOnly := "0"
+		if room.AdminOnly {
+			adminOnly = "1"
+		}
+		allowLeave := "0"
+		if room.AllowLeave {
+			allowLeave = "1"
+		}
 
-	newKey := strings.TrimSpace(room.NewKey)
-	if newKey == "" {
-		newKey = key
-	}
-	name := strings.TrimSpace(room.Name)
-	if name == "" {
-		name = jidLocalPart(key)
-	}
-	if name == "" {
-		name = key
-	}
-	adminOnly := "0"
-	if room.AdminOnly {
-		adminOnly = "1"
-	}
-	allowLeave := "0"
-	if room.AllowLeave {
-		allowLeave = "1"
-	}
+		var existingID int64
+		err := db.QueryRow(`SELECT chatroom_id FROM om_chatroom WHERE chatroom_key = (? COLLATE NOCASE) OR chatroom_new_key = (? COLLATE NOCASE) LIMIT 1`, key, newKey).Scan(&existingID)
+		if err == nil && existingID > 0 {
+			_, _ = db.Exec(`UPDATE om_chatroom SET is_active = 1,
+				chatroom_name = ?,
+				chatroom_new_name = ?,
+				chatroom_key = COALESCE(NULLIF(chatroom_key, ''), ?),
+				chatroom_new_key = COALESCE(NULLIF(chatroom_new_key, ''), ?)
+				WHERE chatroom_id = ?`, name, name, key, newKey, existingID)
+			if len(room.Members) > 0 {
+				_, _ = db.Exec(`DELETE FROM om_chatroom_user WHERE chatroom_id = ?`, existingID)
+				for _, m := range room.Members {
+					insertOMDBChatRoomMemberExec(db, existingID, m)
+				}
+			}
+			resultID = existingID
+			return nil
+		}
 
-	var existingID int64
-	err = db.QueryRow(`SELECT chatroom_id FROM om_chatroom WHERE chatroom_key = (? COLLATE NOCASE) OR chatroom_new_key = (? COLLATE NOCASE) LIMIT 1`, key, newKey).Scan(&existingID)
-	if err == nil && existingID > 0 {
-		_, _ = db.Exec(`UPDATE om_chatroom SET is_active = 1,
-			chatroom_name = ?,
-			chatroom_new_name = ?,
-			chatroom_key = COALESCE(NULLIF(chatroom_key, ''), ?),
-			chatroom_new_key = COALESCE(NULLIF(chatroom_new_key, ''), ?)
-			WHERE chatroom_id = ?`, name, name, key, newKey, existingID)
-		if len(room.Members) > 0 {
-			_, _ = db.Exec(`DELETE FROM om_chatroom_user WHERE chatroom_id = ?`, existingID)
-			for _, m := range room.Members {
-				insertOMDBChatRoomMember(db, existingID, m)
+		notification := "0"
+		if room.Notification {
+			notification = "1"
+		}
+		remoteServer := "0"
+		if room.IsRemoteServer {
+			remoteServer = "1"
+		}
+		res, err := db.Exec(`INSERT INTO om_chatroom (chatroom_name, chatroom_key, chatroom_new_name, chatroom_new_key, photo_key, admin_only_chat, leave_room, chatroom_notification, updated_date, is_remote_server, remote_server_id, pin_message, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '1')`,
+			name, key, name, newKey, strings.TrimSpace(room.PhotoKey), adminOnly, allowLeave, notification, strings.TrimSpace(room.UpdatedDate), remoteServer, strconv.FormatInt(room.RemoteServerID, 10), strings.TrimSpace(room.PinMessage))
+		if err != nil {
+			// Older OM.db3 without om_chatroom.leave_room, then without photo_key.
+			res, err = db.Exec(`INSERT INTO om_chatroom (chatroom_name, chatroom_key, chatroom_new_name, chatroom_new_key, photo_key, admin_only_chat, is_active) VALUES (?, ?, ?, ?, ?, ?, '1')`,
+				name, key, name, newKey, strings.TrimSpace(room.PhotoKey), adminOnly)
+		}
+		if err != nil {
+			res, err = db.Exec(`INSERT INTO om_chatroom (chatroom_name, chatroom_key, chatroom_new_name, chatroom_new_key, admin_only_chat, leave_room, is_active) VALUES (?, ?, ?, ?, ?, ?, '1')`,
+				name, key, name, newKey, adminOnly, allowLeave)
+		}
+		if err != nil {
+			res, err = db.Exec(`INSERT INTO om_chatroom (chatroom_name, chatroom_key, chatroom_new_name, chatroom_new_key, admin_only_chat, is_active) VALUES (?, ?, ?, ?, ?, '1')`,
+				name, key, name, newKey, adminOnly)
+			if err != nil {
+				return err
 			}
 		}
-		return existingID
-	}
-
-	notification := "0"
-	if room.Notification {
-		notification = "1"
-	}
-	remoteServer := "0"
-	if room.IsRemoteServer {
-		remoteServer = "1"
-	}
-	res, err := db.Exec(`INSERT INTO om_chatroom (chatroom_name, chatroom_key, chatroom_new_name, chatroom_new_key, photo_key, admin_only_chat, leave_room, chatroom_notification, updated_date, is_remote_server, remote_server_id, pin_message, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '1')`,
-		name, key, name, newKey, strings.TrimSpace(room.PhotoKey), adminOnly, allowLeave, notification, strings.TrimSpace(room.UpdatedDate), remoteServer, strconv.FormatInt(room.RemoteServerID, 10), strings.TrimSpace(room.PinMessage))
-	if err != nil {
-		// Older OM.db3 without om_chatroom.leave_room, then without photo_key.
-		res, err = db.Exec(`INSERT INTO om_chatroom (chatroom_name, chatroom_key, chatroom_new_name, chatroom_new_key, photo_key, admin_only_chat, is_active) VALUES (?, ?, ?, ?, ?, ?, '1')`,
-			name, key, name, newKey, strings.TrimSpace(room.PhotoKey), adminOnly)
-	}
-	if err != nil {
-		res, err = db.Exec(`INSERT INTO om_chatroom (chatroom_name, chatroom_key, chatroom_new_name, chatroom_new_key, admin_only_chat, leave_room, is_active) VALUES (?, ?, ?, ?, ?, ?, '1')`,
-			name, key, name, newKey, adminOnly, allowLeave)
-	}
-	if err != nil {
-		res, err = db.Exec(`INSERT INTO om_chatroom (chatroom_name, chatroom_key, chatroom_new_name, chatroom_new_key, admin_only_chat, is_active) VALUES (?, ?, ?, ?, ?, '1')`,
-			name, key, name, newKey, adminOnly)
-		if err != nil {
-			return 0
+		roomID, err := res.LastInsertId()
+		if err != nil || roomID == 0 {
+			return err
 		}
-	}
-	roomID, err := res.LastInsertId()
-	if err != nil || roomID == 0 {
-		return 0
-	}
-	for _, m := range room.Members {
-		insertOMDBChatRoomMember(db, roomID, m)
-	}
-	return roomID
+		for _, m := range room.Members {
+			insertOMDBChatRoomMemberExec(db, roomID, m)
+		}
+		resultID = roomID
+		return nil
+	})
+	return resultID
 }
 
-func insertOMDBChatRoomMember(db *sql.DB, roomID int64, m ChatroomMember) {
+func insertOMDBChatRoomMemberExec(exec interface {
+	Exec(query string, args ...any) (sql.Result, error)
+}, roomID int64, m ChatroomMember) {
 	if m.ServerUserID <= 0 {
 		return
 	}
@@ -742,7 +757,7 @@ func insertOMDBChatRoomMember(db *sql.DB, roomID int64, m ChatroomMember) {
 			isActive = "0"
 		}
 	}
-	_, _ = db.Exec(`INSERT INTO om_chatroom_user (chatroom_id, server_user_id, role, is_active, user_display_name) VALUES (?, ?, ?, ?, ?)`,
+	_, _ = exec.Exec(`INSERT INTO om_chatroom_user (chatroom_id, server_user_id, role, is_active, user_display_name) VALUES (?, ?, ?, ?, ?)`,
 		roomID, m.ServerUserID, role, isActive, strings.TrimSpace(m.DisplayName))
 }
 
@@ -750,64 +765,46 @@ func updateOMDBChatRoomAdminOnly(profileDir, roomKey string, adminOnly bool) {
 	if strings.TrimSpace(profileDir) == "" || strings.TrimSpace(roomKey) == "" {
 		return
 	}
-	dbPath := filepath.Join(profileDir, "OM.db3")
-	if _, err := os.Stat(dbPath); err != nil {
-		return
-	}
-	db, err := sql.Open("sqlite", dbPath+"?_busy_timeout=2000")
-	if err != nil {
-		return
-	}
-	defer db.Close()
 	v := "0"
 	if adminOnly {
 		v = "1"
 	}
 	key := strings.TrimSpace(roomKey)
-	_, _ = db.Exec(`UPDATE om_chatroom SET admin_only_chat = ? WHERE chatroom_key = ? OR chatroom_new_key = ?`, v, key, key)
+	_ = withOMDB(profileDir, func(db *sql.DB) error {
+		_, _ = db.Exec(`UPDATE om_chatroom SET admin_only_chat = ? WHERE chatroom_key = ? OR chatroom_new_key = ?`, v, key, key)
+		return nil
+	})
 }
 
 func updateOMDBChatRoomLeaveRoom(profileDir, roomKey string, allowLeave bool) {
 	if strings.TrimSpace(profileDir) == "" || strings.TrimSpace(roomKey) == "" {
 		return
 	}
-	dbPath := filepath.Join(profileDir, "OM.db3")
-	if _, err := os.Stat(dbPath); err != nil {
-		return
-	}
-	db, err := sql.Open("sqlite", dbPath+"?_busy_timeout=2000")
-	if err != nil {
-		return
-	}
-	defer db.Close()
 	v := "0"
 	if allowLeave {
 		v = "1"
 	}
 	key := strings.TrimSpace(roomKey)
-	_, _ = db.Exec(`UPDATE om_chatroom SET leave_room = ? WHERE chatroom_key = ? OR chatroom_new_key = ?`, v, key, key)
+	_ = withOMDB(profileDir, func(db *sql.DB) error {
+		_, _ = db.Exec(`UPDATE om_chatroom SET leave_room = ? WHERE chatroom_key = ? OR chatroom_new_key = ?`, v, key, key)
+		return nil
+	})
 }
 
 func upsertOMDBUserPhoto(profileDir string, serverUserID int64, photoKey string) {
-	dbPath := filepath.Join(profileDir, "OM.db3")
-	if _, err := os.Stat(dbPath); err != nil {
-		return
-	}
-	db, err := sql.Open("sqlite", dbPath+"?_busy_timeout=2000")
-	if err != nil {
-		return
-	}
-	defer db.Close()
-	res, err := db.Exec(`UPDATE om_user_photo SET photo_key = ?, photo_format = 'Jpeg' WHERE server_user_id = ?`, photoKey, serverUserID)
-	if err == nil {
-		if n, _ := res.RowsAffected(); n > 0 {
-			return
+	_ = withOMDB(profileDir, func(db *sql.DB) error {
+		res, err := db.Exec(`UPDATE om_user_photo SET photo_key = ?, photo_format = 'Jpeg' WHERE server_user_id = ?`, photoKey, serverUserID)
+		if err == nil {
+			if n, _ := res.RowsAffected(); n > 0 {
+				return nil
+			}
 		}
-	}
-	_, _ = db.Exec(
-		`INSERT INTO om_user_photo (user_id, server_user_id, photo_key, photo_format) VALUES (COALESCE((SELECT user_id FROM om_user_master WHERE server_user_id = ? LIMIT 1), 0), ?, ?, 'Jpeg')`,
-		serverUserID, serverUserID, photoKey,
-	)
+		_, _ = db.Exec(
+			`INSERT INTO om_user_photo (user_id, server_user_id, photo_key, photo_format) VALUES (COALESCE((SELECT user_id FROM om_user_master WHERE server_user_id = ? LIMIT 1), 0), ?, ?, 'Jpeg')`,
+			serverUserID, serverUserID, photoKey,
+		)
+		return nil
+	})
 }
 
 func normalizeDBStatus(raw string) string {
@@ -969,16 +966,36 @@ func withDBSnapshot(srcPath, tag string, fn func(*sql.DB) error) error {
 	}
 	defer os.RemoveAll(snapDir)
 	dstPath := filepath.Join(snapDir, tag+".db3")
-	if err := copyFileShared(srcPath, dstPath); err != nil {
-		return err
+
+	// Serialize snapshot copy against our own SQLite writers so -wal/-shm are
+	// never copied mid-commit.
+	var copyMu *sync.Mutex
+	base := strings.ToLower(filepath.Base(srcPath))
+	switch {
+	case tag == "log" || base == "omlog.db3":
+		copyMu = &omLogWriteMu
+	case tag == "main" || base == "om.db3":
+		copyMu = &omDBWriteMu
 	}
-	for _, suffix := range []string{"-wal", "-shm"} {
-		if _, err := os.Stat(srcPath + suffix); err == nil {
-			_ = copyFileShared(srcPath+suffix, dstPath+suffix)
+	if copyMu != nil {
+		copyMu.Lock()
+	}
+	copyErr := copyFileShared(srcPath, dstPath)
+	if copyErr == nil {
+		for _, suffix := range []string{"-wal", "-shm"} {
+			if _, err := os.Stat(srcPath + suffix); err == nil {
+				_ = copyFileShared(srcPath+suffix, dstPath+suffix)
+			}
 		}
 	}
+	if copyMu != nil {
+		copyMu.Unlock()
+	}
+	if copyErr != nil {
+		return copyErr
+	}
 
-	db, err := sql.Open("sqlite", dstPath)
+	db, err := sql.Open("sqlite", dstPath+"?_pragma=busy_timeout(5000)")
 	if err != nil {
 		return err
 	}

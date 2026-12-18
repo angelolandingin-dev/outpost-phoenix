@@ -108,8 +108,8 @@
     availableMonths: [],
     loadedMonths: [],
     config: {
-      theme: "obsidian",
-      accent: "#638cff",
+      theme: "ember",
+      accent: "#e06738",
       bgColor: "",
       outgoingColor: "",
       chatPattern: "none",
@@ -121,6 +121,7 @@
       chatStyle: "bubbles",
       density: "comfortable",
       fontSize: 14,
+      uiScale: 100,
       bubbleRadius: 15,
       sidebarWidth: 292,
       messageMaxWidth: 86,
@@ -195,11 +196,61 @@
     inspectorSort: "newest",
     inspectorLimit: 48,
     inspectorConvoKey: "",
-    typingTimer: null,
+    inspectorHeroSig: "",
+    typers: {},
+    typingTimers: {},
     buzzBannerTimer: null,
     toastTimer: null,
   };
   state.recentEmojis = loadRecentEmojis();
+
+  function clearTypingForConvo(convoKey) {
+    const timers = state.typingTimers || {};
+    const typersMap = state.typers || {};
+    if (convoKey) {
+      const k = String(convoKey).toLowerCase();
+      if (timers[k]) {
+        clearTimeout(timers[k]);
+        delete timers[k];
+      }
+      if (typersMap[k]) delete typersMap[k];
+    } else {
+      for (const k of Object.keys(timers)) {
+        clearTimeout(timers[k]);
+        delete timers[k];
+      }
+      state.typers = {};
+    }
+    $("typingBar")?.classList.add("hidden");
+  }
+
+  function getUiScale() {
+    const z = parseFloat(document.documentElement.style.zoom);
+    return Number.isFinite(z) && z > 0 ? z : 1;
+  }
+
+  function uiViewport() {
+    const z = getUiScale();
+    return { z, w: window.innerWidth / z, h: window.innerHeight / z };
+  }
+
+  function uiRect(el) {
+    const z = getUiScale();
+    const r = el.getBoundingClientRect();
+    return {
+      left: r.left / z,
+      top: r.top / z,
+      right: r.right / z,
+      bottom: r.bottom / z,
+      width: r.width / z,
+      height: r.height / z,
+    };
+  }
+
+  function uiPoint(x, y) {
+    const z = getUiScale();
+    return { x: x / z, y: y / z };
+  }
 
   function api() {
     return window.go && window.go.main && window.go.main.App;
@@ -357,8 +408,7 @@
     const url = rawUrl ? toAvatarBlobUrl(rawUrl) : "";
     if (!url && isRoom) return ICONS.hash;
     if (url) {
-      const fb = esc(initials(name)).replace(/'/g, "\\'");
-      return `<img src="${esc(url)}" alt="" loading="lazy" decoding="async" onerror="this.replaceWith(document.createTextNode('${fb}'))" />`;
+      return `<img src="${esc(url)}" alt="" loading="lazy" decoding="async" data-fallback="${esc(initials(name))}" onerror="this.replaceWith(document.createTextNode(this.dataset.fallback||''))" />`;
     }
     return esc(initials(name));
   }
@@ -857,7 +907,7 @@
         (att, idx) => `
           <div class="attach-chip${att.uploading ? " is-uploading" : ""}" data-att-idx="${idx}">
             <div class="attach-chip-thumb">
-              ${att.thumbUrl ? `<img src="${att.thumbUrl}" alt="" />` : ICONS.file}
+              ${att.thumbUrl ? `<img src="${esc(att.thumbUrl)}" alt="" />` : ICONS.file}
               ${
                 !att.uploading && isImagePath(att.path || att.name)
                   ? `<button type="button" class="attach-chip-edit" data-att-edit="${idx}" title="Edit image"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button>`
@@ -996,9 +1046,11 @@
       const b64 = await blobToBase64(blob);
       const name = editedFileName(att.name, blob.type);
       const path = await api().SavePastedFile(name, b64);
+      const curIdx = state.pendingAttaches.indexOf(att);
+      if (curIdx === -1) return;
       revokeAttachmentThumb(att);
       const thumbUrl = URL.createObjectURL(blob);
-      state.pendingAttaches[idx] = {
+      state.pendingAttaches[curIdx] = {
         ...att,
         path,
         name,
@@ -2665,11 +2717,11 @@
 
   function applyThemeColorVars(cfg) {
     const root = document.documentElement;
-    const theme = cfg.theme || "obsidian";
+    const theme = cfg.theme || "ember";
     if (root.getAttribute("data-theme") !== theme) {
       root.setAttribute("data-theme", theme);
     }
-    root.style.setProperty("--accent", cfg.accent || "#638cff");
+    root.style.setProperty("--accent", cfg.accent || "#e06738");
     const bgVars = [
       "--bg-app", "--bg-rail", "--bg-sidebar", "--bg-canvas", "--bg-surface",
       "--bg-elevated", "--bg-hover", "--bg-input", "--border", "--border-strong",
@@ -2771,7 +2823,7 @@
     // Sync live Windows taskbar & tray icon to active theme and accent
     clearTimeout(state.iconPreviewTimer);
     state.iconPreviewTimer = setTimeout(() => {
-      api()?.PreviewAppIcon(cfg.theme || "obsidian", cfg.accent || "#638cff");
+      api()?.PreviewAppIcon(cfg.theme || "ember", cfg.accent || "#e06738");
     }, 80);
   }
 
@@ -3183,7 +3235,7 @@
       return (myJ && ck === myJ) || (meName && (c.displayName || "").toLowerCase() === meName.toLowerCase());
     });
     const meAvatar = (selfContact && selfContact.avatarUrl) || getContactAvatar(meName);
-    $("myAvatarInitials").innerHTML = meAvatar ? `<img src="${meAvatar}" alt="" />` : esc(initials(meName));
+    $("myAvatarInitials").innerHTML = meAvatar ? `<img src="${esc(meAvatar)}" alt="" />` : esc(initials(meName));
     $("statusPopoverUser").textContent = `${meName} · ${normalizeStatusLabel(s.myStatus || "Online")}`;
     const mySc = statusClass(s.myStatus || "Online");
     $("myStatusDot").className = `avatar-presence ${mySc}`;
@@ -3225,7 +3277,7 @@
 
   function renderSidebar() {
     const q = state.search.trim().toLowerCase();
-    const convos = buildConversations(true);
+    const convos = buildConversations(false);
 
     // Update total unread badge on rail
     let totalUnread = 0;
@@ -3619,10 +3671,20 @@
       $("headerSubtitle").textContent = "Choose a person or room from the sidebar";
       $("headerAvatar").textContent = "OP";
       $("headerAvatar").style.cssText = "";
+      const hdrInfo = $("chatHeaderInfo");
+      if (hdrInfo) {
+        hdrInfo.classList.remove("clickable");
+        hdrInfo.removeAttribute("title");
+        hdrInfo.removeAttribute("role");
+        hdrInfo.removeAttribute("tabindex");
+      }
+      $("buzzBtn")?.classList.add("hidden");
       presence.classList.add("hidden");
       presenceDot.classList.add("hidden");
+      pinBanner._pinData = null;
       pinBanner.classList.add("hidden");
       $("composerInput").placeholder = "Select a conversation to message…";
+      if (state.inspectorOpen) renderInspector();
       return;
     }
 
@@ -3631,6 +3693,8 @@
     const hdrInfo = $("chatHeaderInfo");
     if (hdrInfo) {
       hdrInfo.classList.add("clickable");
+      hdrInfo.setAttribute("role", "button");
+      hdrInfo.setAttribute("tabindex", "0");
       hdrInfo.title = cur.isRoom ? "View group members & info" : "View contact profile";
     }
     $("headerAvatar").innerHTML = avatarInner(cur.title, cur.isRoom);
@@ -3889,6 +3953,23 @@
     return { media, files, links, starred, tabs };
   }
 
+  function getSelfRoomRole(cur) {
+    if (!cur || !cur.isRoom) return "";
+    const members = Array.isArray(cur.members) ? cur.members : [];
+    if (!members.length) return "";
+    const myBare = String(state.auth?.myJid || "").trim().toLowerCase().split("/")[0];
+    const myLocal = myBare.split("@")[0];
+    const selfId = /^\d+$/.test(myLocal) ? Number(myLocal) : Number(state.auth?.serverUserId || state.auth?.userId || 0);
+    const selfLow = (state.status.selfName || state.auth.displayName || "").trim().toLowerCase();
+    const hit = members.find((m) => {
+      if (!m) return false;
+      const uid = Number(m.serverUserId || m.userId || 0);
+      if (selfId > 0 && uid === selfId) return true;
+      return Boolean(selfLow && (m.displayName || "").trim().toLowerCase() === selfLow);
+    });
+    return hit ? String(hit.role || "M").trim().toUpperCase() : "";
+  }
+
   function renderInspectorPanel(cur, data) {
     const panel = $("inspPanel");
     if (!panel) return;
@@ -3933,17 +4014,27 @@
       if (!sliced.length) {
         html = `<div class="insp-empty">${q ? "No matching members" : "No members"}</div>`;
       } else {
+        const selfRole = getSelfRoomRole(cur);
+        const canManage = selfRole === "O" || selfRole === "A";
+        const selfLow = (state.status.selfName || state.auth.displayName || "").trim().toLowerCase();
+        const myLocal = String(state.auth?.myJid || "").trim().toLowerCase().split("@")[0];
+        const selfId = /^\d+$/.test(myLocal) ? Number(myLocal) : 0;
         html = sliced
-          .map(
-            (m) => `
+          .map((m) => {
+            const mRole = String(m.role || "M").trim().toUpperCase();
+            const uid = Number(m.serverUserId || m.userId || 0);
+            const isSelfMember = (selfId > 0 && uid === selfId) || Boolean(selfLow && (m.displayName || "").trim().toLowerCase() === selfLow);
+            const canKick = canManage && !isSelfMember && mRole !== "O" && (selfRole === "O" || mRole !== "A");
+            const roleLabel = mRole === "O" ? "Owner" : mRole === "A" ? "Admin" : mRole === "M" ? "Member" : (m.role || "Member");
+            return `
           <div class="member-row">
             <span>${esc(m.displayName || "User #" + m.serverUserId)}</span>
             <span class="member-row-right">
-              <span class="value-tag">${esc(m.role === "O" ? "Owner" : m.role === "M" ? "Member" : (m.role || "Member"))}</span>
-              ${m.role !== "O" ? `<button type="button" class="member-kick-btn" data-kick-uid="${Number(m.serverUserId || 0)}" data-kick-name="${esc(m.displayName || "")}" title="Remove member">✕</button>` : ""}
+              <span class="value-tag">${esc(roleLabel)}</span>
+              ${canKick ? `<button type="button" class="member-kick-btn" data-kick-uid="${uid}" data-kick-name="${esc(m.displayName || "")}" title="Remove member">✕</button>` : ""}
             </span>
-          </div>`
-          )
+          </div>`;
+          })
           .join("");
       }
     } else if (state.inspectorTab === "media") {
@@ -4113,6 +4204,7 @@
     const cur = getActiveConversationObj();
     if (!cur) {
       state.inspectorConvoKey = "";
+      state.inspectorHeroSig = "";
       $("inspectorBody").innerHTML = `<div class="sidebar-empty">Select a conversation to view shared media & files.</div>`;
       return;
     }
@@ -4120,16 +4212,28 @@
     const data = buildInspectorData(cur);
     const pinned = isConvoPinned(cur.key);
     const muted = isConvoMuted(cur.key);
+    const selfRole = cur.isRoom ? getSelfRoomRole(cur) : "";
+    const isRoomOwner = selfRole === "O";
+    const isRoomAdmin = selfRole === "O" || selfRole === "A";
+    const heroSig = `${cur.key}|${cur.title}|${cur.isRoom ? `${cur.members.length}|${selfRole}|${cur.allowLeave !== false}` : (cur.status || "")}`;
     const tabsHtml = data.tabs
       .map(
         (t) => `<button class="insp-tab ${state.inspectorTab === t.id ? "active" : ""}" data-insp-tab="${t.id}">${t.label}${t.count ? ` <span>${t.count}</span>` : ""}</button>`
       )
       .join("");
 
-    if (state.inspectorConvoKey !== cur.key || !$("inspPanel")) {
+    if (state.inspectorConvoKey !== cur.key || state.inspectorHeroSig !== heroSig || !$("inspPanel")) {
       const [fg, bg] = hashColor(cur.title);
       const statusLabel = !cur.isRoom ? normalizeStatusLabel(cur.status) : "";
       state.inspectorConvoKey = cur.key;
+      state.inspectorHeroSig = heroSig;
+      const roomDangerBtns = [];
+      if (cur.isRoom && cur.allowLeave !== false) {
+        roomDangerBtns.push(`<button class="insp-act-btn ghost" data-insp-act="leave-room" title="Leave group chat">Leave group</button>`);
+      }
+      if (cur.isRoom && isRoomOwner) {
+        roomDangerBtns.push(`<button class="insp-act-btn ghost danger-text" data-insp-act="delete-room" title="Delete group chat and clear local history">Delete chat</button>`);
+      }
       $("inspectorBody").innerHTML = `
         <div class="inspector-hero compact">
           <div class="inspector-avatar" style="color:${fg};background:${bg};">
@@ -4142,16 +4246,13 @@
             <button class="insp-act-btn ${muted ? "active" : ""}" data-insp-act="mute" title="${muted ? "Unmute" : "Mute notifications"}">${muted ? "Muted" : "Mute"}</button>
             <button class="insp-act-btn" data-insp-act="search" title="Search in chat (Ctrl+F)">Search</button>
             ${cur.isRoom
-              ? `<button class="insp-act-btn" data-insp-act="edit-room" title="Edit group photo, name, and members">Edit group</button>
-                 <button class="insp-act-btn" data-insp-act="add-member" title="Invite people to this group">Invite</button>`
+              ? (isRoomAdmin
+                  ? `<button class="insp-act-btn" data-insp-act="edit-room" title="Edit group photo, name, and members">Edit group</button>
+                     <button class="insp-act-btn" data-insp-act="add-member" title="Invite people to this group">Invite</button>`
+                  : "")
               : `<button class="insp-act-btn" data-insp-act="buzz" title="Send Buzz">Buzz</button>`}
           </div>
-          ${cur.isRoom
-            ? `<div class="insp-actions insp-actions-danger">
-                 ${cur.allowLeave !== false ? `<button class="insp-act-btn ghost" data-insp-act="leave-room" title="Leave group chat">Leave group</button>` : ""}
-                 <button class="insp-act-btn ghost danger-text" data-insp-act="delete-room" title="Delete group chat and clear local history">Delete chat</button>
-               </div>`
-            : ""}
+          ${roomDangerBtns.length ? `<div class="insp-actions insp-actions-danger">${roomDangerBtns.join("")}</div>` : ""}
         </div>
         <div class="insp-tabs" id="inspTabs">${tabsHtml}</div>
         <div class="insp-toolbar">
@@ -4354,15 +4455,15 @@
       `</div>`;
     pop.classList.remove("hidden");
     pop.style.visibility = "hidden";
-    const rect = anchor.getBoundingClientRect();
-    const popRect = pop.getBoundingClientRect();
-    const w = popRect.width || 200;
-    const h = popRect.height || 120;
+    const vp = uiViewport();
+    const rect = uiRect(anchor);
+    const w = pop.offsetWidth || 200;
+    const h = pop.offsetHeight || 120;
     let top = rect.top - h - 8;
     if (top < 8) top = rect.bottom + 8;
-    if (top + h > window.innerHeight - 8) top = Math.max(8, window.innerHeight - h - 8);
+    if (top + h > vp.h - 8) top = Math.max(8, vp.h - h - 8);
     let left = rect.right - w;
-    left = Math.max(8, Math.min(left, window.innerWidth - w - 8));
+    left = Math.max(8, Math.min(left, vp.w - w - 8));
     pop.style.top = `${Math.round(top)}px`;
     pop.style.left = `${Math.round(left)}px`;
     pop.style.visibility = "";
@@ -4537,13 +4638,13 @@
     const orig = m.replyMessageId ? msgById.get(m.replyMessageId) : null;
     if (orig) {
       replyHtml = `
-        <div class="reply-quote" data-jump-msg="${esc(m.replyMessageId)}" title="Jump to replied message">
+        <div class="reply-quote" role="button" tabindex="0" data-jump-msg="${esc(m.replyMessageId)}" title="Jump to replied message">
           <strong>${esc(orig.from)}</strong>
           <span>${esc(cleanBody(orig).slice(0, 120) || orig.fileName || "Attachment")}</span>
         </div>`;
     } else if (embeddedQuote) {
       replyHtml = `
-        <div class="reply-quote" ${m.replyMessageId ? `data-jump-msg="${esc(m.replyMessageId)}"` : ""}>
+        <div class="reply-quote" ${m.replyMessageId ? `role="button" tabindex="0" data-jump-msg="${esc(m.replyMessageId)}"` : ""}>
           <strong>${esc(embeddedQuote.from)}</strong>
           <span>${esc((embeddedQuote.text || "Attachment").slice(0, 120))}</span>
         </div>`;
@@ -4720,8 +4821,12 @@
     $("jumpBottomBtn").classList.add("hidden");
   }
 
-  function runChatSearch(jumpToCurrent = true) {
+  let inChatSearchExpand = false;
+  function runChatSearch(jumpToCurrent = true, preserveCurrentHit = false) {
     const q = state.chatSearch.trim().toLowerCase();
+    const prevHitKey = preserveCurrentHit && state.chatSearchMatches.length
+      ? state.chatSearchMatches[state.chatSearchIdx] || ""
+      : "";
     document.querySelectorAll(".msg-group.search-hit").forEach((el) => el.classList.remove("search-hit"));
     if (!q) {
       state.chatSearchMatches = [];
@@ -4743,8 +4848,13 @@
       $("chatSearchCount").textContent = "0 matches";
       return;
     }
-    if (state.chatSearchIdx >= matches.length) state.chatSearchIdx = matches.length - 1;
-    if (state.chatSearchIdx < 0) state.chatSearchIdx = 0;
+    if (preserveCurrentHit) {
+      const keptIdx = prevHitKey ? matches.indexOf(prevHitKey) : -1;
+      state.chatSearchIdx = keptIdx >= 0 ? keptIdx : matches.length - 1;
+    } else {
+      if (state.chatSearchIdx >= matches.length) state.chatSearchIdx = matches.length - 1;
+      if (state.chatSearchIdx < 0) state.chatSearchIdx = 0;
+    }
     $("chatSearchCount").textContent = `${state.chatSearchIdx + 1} / ${matches.length}`;
     const hitKey = matches[state.chatSearchIdx];
     let el = document.querySelector(`.msg-group[data-msg-key="${CSS.escape(hitKey)}"]`);
@@ -4754,15 +4864,22 @@
         const needed = visible.length - targetIdx + 30;
         if (needed > (state.timelineWindow || TIMELINE_WINDOW_INIT)) {
           state.timelineWindow = needed;
-          renderTimeline(false);
-          return;
+          inChatSearchExpand = true;
+          try {
+            renderTimeline(false, true);
+          } finally {
+            inChatSearchExpand = false;
+          }
         }
       }
       el = document.querySelector(`.msg-group[data-msg-key="${CSS.escape(hitKey)}"]`);
     }
     if (el) {
       el.classList.add("search-hit");
-      if (jumpToCurrent) el.scrollIntoView({ behavior: "smooth", block: "center" });
+      if (jumpToCurrent) {
+        state.pinBottom = false;
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
     }
   }
 
@@ -4812,10 +4929,10 @@
     }
   }
 
-  function renderTimeline(forceScrollBottom = false) {
+  function renderTimeline(forceScrollBottom = false, skipHeader = false) {
     hideReactionPopover();
     clearHoveredMsgActions();
-    renderHeader();
+    if (!skipHeader) renderHeader();
     const tl = $("timeline");
     const prevScrollTop = tl.scrollTop;
     const wasAtBottom = forceScrollBottom || isNearBottom();
@@ -4901,7 +5018,7 @@
     }
     hydrateInlineImages();
     hydrateMarkdownPreviews();
-    if (state.chatSearch) runChatSearch(false);
+    if (state.chatSearch && !inChatSearchExpand) runChatSearch(false);
   }
 
   function appendMessageToTimeline(msg) {
@@ -4918,6 +5035,7 @@
     inner.insertAdjacentHTML("beforeend", chunk);
     if (msg.isOutgoing) syncTimelineSeenIndicators();
     hydrateInlineImages();
+    hydrateMarkdownPreviews();
   }
 
   async function hydrateInlineImages() {
@@ -5119,7 +5237,7 @@
             </span>
             <span class="recent-tab-name">${esc(c.title)}</span>
             ${unread > 0 ? `<span class="recent-tab-unread">${unread > 99 ? "99+" : unread}</span>` : ""}
-            <span class="recent-tab-close" data-rtab-close="${esc(c.key)}" role="button" aria-label="Close tab"><svg width="10" height="10" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.75 2.75L9.25 9.25M9.25 2.75L2.75 9.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></span>
+            <span class="recent-tab-close" data-rtab-close="${esc(c.key)}" role="button" tabindex="0" aria-label="Close tab"><svg width="10" height="10" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.75 2.75L9.25 9.25M9.25 2.75L2.75 9.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></span>
           </div>`;
       })
       .join("");
@@ -5246,7 +5364,7 @@
     const req = pendingConvoSwitch;
     pendingConvoSwitch = null;
     if (!req || state.activeConvo !== req.key) return;
-    renderTimeline(!req.jumpMsgId && !req.jumpMsgKey);
+    renderTimeline(!req.jumpMsgId && !req.jumpMsgKey, true);
     if (req.jumpMsgId || req.jumpMsgKey) {
       setTimeout(() => jumpToMessage(req.jumpMsgId, req.jumpMsgKey), 40);
     }
@@ -5269,18 +5387,7 @@
     const recentChanged = touchRecentConvo(key);
     const hadUnread = (state.unreadByConvo.get(key) || 0) > 0;
     if (hadUnread) state.unreadByConvo.delete(key);
-    const notifStack = $("notifStack");
-    if (notifStack && key) {
-      const normKey = String(key).trim().toLowerCase();
-      for (const child of Array.from(notifStack.children)) {
-        if (child.dataset.notifConvo === normKey) {
-          clearTimeout(child._ttlTimer);
-          child.remove();
-        }
-      }
-    }
-    clearTimeout(state.typingTimer);
-    $("typingBar").classList.add("hidden");
+    $("typingBar")?.classList.add("hidden");
     restoreDraftForConvo(key);
 
     if (hadUnread) {
@@ -5497,13 +5604,6 @@
       seen.add(id);
       out.push({ id, title: ct.displayName, chatKey: ck, isRoom: false, status: ct.status || "", sub: ct.groupName || normalizeStatusLabel(ct.status) || "Contact" });
     }
-    for (const rm of state.chatrooms || []) {
-      if (!rm.roomKey || !rm.name) continue;
-      const id = `room:${rm.roomKey.toLowerCase()}`;
-      if (seen.has(id)) continue;
-      seen.add(id);
-      out.push({ id, title: rm.name, chatKey: rm.roomKey, isRoom: true, status: "", sub: "Chatroom", avatarUrl: rm.avatarUrl || "" });
-    }
     return out;
   }
 
@@ -5640,7 +5740,7 @@
         closeGroupChatModal();
         showToast(res.detail || "Group chat created", "success", 2000);
         if (res && res.convoKey) {
-          state.tab = "messages";
+          setActiveRailTab("all");
           // The om:directory event can land after this returns; register
           // the empty group locally right away so it appears (and can be
           // selected) instead of waiting for that event.
@@ -5663,6 +5763,7 @@
                 allowLeave: true,
                 members: [],
               });
+              invalidateConvoCache();
             }
           }
           renderSidebar();
@@ -5697,6 +5798,7 @@
       }
       if (!Array.isArray(state.config.leftRooms)) state.config.leftRooms = [];
       if (!state.config.leftRooms.includes(cur.key)) state.config.leftRooms.push(cur.key);
+      invalidateConvoCache();
       closeRecentTab(cur.key);
       const nextConvos = buildConversations();
       state.activeConvo = nextConvos.length ? nextConvos[0].key : "";
@@ -5726,10 +5828,11 @@
         (r) => String(r.key || "").toLowerCase() !== normKey && String(r.newKey || "").toLowerCase() !== normKey
       );
       state.messages = (state.messages || []).filter(
-        (m) => !(m.isRoom && String(m.chatKey || "").toLowerCase() === normKey)
+        (m) => messageConvoKey(m) !== cur.key && !(m.isChatroom && String(m.chatKey || "").toLowerCase() === normKey)
       );
       if (!Array.isArray(state.config.leftRooms)) state.config.leftRooms = [];
       if (!state.config.leftRooms.includes(cur.key)) state.config.leftRooms.push(cur.key);
+      invalidateConvoCache();
       closeRecentTab(cur.key);
       const nextConvos = buildConversations();
       state.activeConvo = nextConvos.length ? nextConvos[0].key : "";
@@ -5739,38 +5842,6 @@
       showToast("Group chat deleted", "success", 2000);
     } catch (err) {
       showToast(String(err).replace(/^Error:\s*/i, ""), "error", 3500);
-    }
-  }
-
-  // ================= RENAME GROUP & @MENTION AUTOCOMPLETE =================
-  let renameGroupRoomKey = "";
-
-  function openRenameGroupModal(cur) {
-    if (!cur || !cur.isRoom) return;
-    renameGroupRoomKey = cur.chatKey || String(cur.key || "").replace(/^room:/, "");
-    const inp = $("renameGroupInput");
-    if (inp) inp.value = cur.title || "";
-    $("renameGroupBackdrop")?.classList.remove("hidden");
-    setTimeout(() => { inp?.focus(); inp?.select(); }, 20);
-  }
-
-  function closeRenameGroupModal() {
-    $("renameGroupBackdrop")?.classList.add("hidden");
-    renameGroupRoomKey = "";
-  }
-
-  async function submitRenameGroup() {
-    const newName = ($("renameGroupInput")?.value || "").trim();
-    if (!renameGroupRoomKey || !newName) return;
-    try {
-      const res = await api().RenameGroupChat(renameGroupRoomKey, newName);
-      closeRenameGroupModal();
-      showToast(res.detail || "Group renamed", "success", 1800);
-      renderHeader();
-      renderSidebar();
-      renderInspector();
-    } catch (err) {
-      showToast(String(err).replace(/^Error:\s*/i, ""), "error", 3200);
     }
   }
 
@@ -5821,6 +5892,11 @@
     updateEditRoomPhotoPreview();
     renderEditRoomLists();
     $("editRoomBackdrop")?.classList.remove("hidden");
+    setTimeout(() => {
+      const inp = $("editRoomNameInput");
+      inp?.focus();
+      inp?.select();
+    }, 20);
   }
 
   function closeEditRoomModal() {
@@ -6119,12 +6195,12 @@
       inp.placeholder = state.needAck
         ? "Write a message requiring acknowledgement…"
         : cur
-          ? `Message ${cur.title}…`
+          ? `Message ${cur.isRoom ? "#" : ""}${cur.title}…`
           : "Write a message…";
     }
   }
 
-  async function executeSend(mode = "chat", overrideText = "", filePath = "", statusText = "") {
+  async function executeSend(mode = "chat", overrideText = "", filePath = "", statusText = "", opts = {}) {
     const cur = getActiveConversationObj();
     let text = mode === "file" ? String(overrideText || "") : (overrideText || $("composerInput").value.trim());
 
@@ -6134,10 +6210,14 @@
     }
     if (mode === "chat" && !text) return false;
 
-    const replyToId = mode === "chat" && state.replyTo ? (state.replyTo.messageId || "") : "";
+    const allowReply = opts.allowReply !== undefined ? Boolean(opts.allowReply) : mode === "chat";
+    const replyToId = allowReply && state.replyTo ? (state.replyTo.messageId || "") : "";
+    const keepLock = Boolean(opts.keepLock);
 
-    state.sending = true;
-    $("sendBtn").disabled = true;
+    if (!keepLock) {
+      state.sending = true;
+      $("sendBtn").disabled = true;
+    }
 
     try {
       const res = await api().SendMessage({
@@ -6159,6 +6239,7 @@
         state.drafts.delete(state.activeConvo);
         sendTypingState(false);
       } else {
+        if (replyToId) setReplyTarget(null);
         showToast(res.detail || "Sent", "success", 2000);
       }
       return true;
@@ -6166,8 +6247,10 @@
       showToast(String(err).replace(/^Error:\s*/i, ""), "error", 5000);
       return false;
     } finally {
-      state.sending = false;
-      $("sendBtn").disabled = false;
+      if (!keepLock) {
+        state.sending = false;
+        $("sendBtn").disabled = false;
+      }
     }
   }
 
@@ -6202,14 +6285,21 @@
   }
 
   let _filteredEmojiCatalog = null;
+  let _emojiFilterInProgress = false;
 
-  function buildSupportedEmojiCatalog(raw) {
+  function startSupportedEmojiCatalogBuild(raw) {
+    if (_filteredEmojiCatalog || _emojiFilterInProgress) return;
+    _emojiFilterInProgress = true;
     try {
       const canvas = document.createElement("canvas");
       canvas.width = 24;
       canvas.height = 18;
       const ctx = canvas.getContext("2d", { willReadFrequently: true });
-      if (!ctx) return raw;
+      if (!ctx) {
+        _filteredEmojiCatalog = raw;
+        _emojiFilterInProgress = false;
+        return;
+      }
       ctx.textBaseline = "top";
       ctx.font = '14px "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif';
 
@@ -6233,48 +6323,80 @@
 
       const tofuA = renderSig("\u{1FFFF}");
       const tofuB = renderSig("\u{1F900}");
+      const entries = Object.entries(raw);
       const out = {};
-      for (const [cat, list] of Object.entries(raw)) {
-        const kept = [];
-        for (const entry of list) {
-          const em = entry[0];
-          const w = ctx.measureText(em).width;
-          // Reject split ZWJ / multi-glyph fallbacks (e.g. Win10 rendering 😮‍💨 as two side-by-side glyphs)
-          if (w > singleWidth * 1.32) continue;
-          const sig = renderSig(em);
-          if (sig.nonEmpty === 0) continue;
-          if (
-            (sig.nonEmpty === tofuA.nonEmpty && sig.hash === tofuA.hash) ||
-            (sig.nonEmpty === tofuB.nonEmpty && sig.hash === tofuB.hash)
-          ) {
-            continue;
+      let catIdx = 0;
+      let itemIdx = 0;
+      let kept = [];
+      const schedule = typeof requestIdleCallback === "function"
+        ? (fn) => requestIdleCallback(fn, { timeout: 120 })
+        : (fn) => setTimeout(() => fn({ timeRemaining: () => 8 }), 0);
+
+      const step = (deadline) => {
+        const CHUNK = 60;
+        let processed = 0;
+        while (catIdx < entries.length && processed < CHUNK) {
+          const [cat, list] = entries[catIdx];
+          if (itemIdx < list.length) {
+            const entry = list[itemIdx++];
+            processed++;
+            const em = entry[0];
+            const w = ctx.measureText(em).width;
+            if (w <= singleWidth * 1.32) {
+              const sig = renderSig(em);
+              if (
+                sig.nonEmpty > 0 &&
+                !(sig.nonEmpty === tofuA.nonEmpty && sig.hash === tofuA.hash) &&
+                !(sig.nonEmpty === tofuB.nonEmpty && sig.hash === tofuB.hash)
+              ) {
+                kept.push(entry);
+              }
+            }
+          } else {
+            if (kept.length) out[cat] = kept;
+            kept = [];
+            catIdx++;
+            itemIdx = 0;
           }
-          kept.push(entry);
+          if (processed % 15 === 0 && deadline && typeof deadline.timeRemaining === "function" && deadline.timeRemaining() < 2) {
+            break;
+          }
         }
-        if (kept.length) out[cat] = kept;
-      }
-      return Object.keys(out).length ? out : raw;
+        if (catIdx < entries.length) {
+          schedule(step);
+        } else {
+          _filteredEmojiCatalog = Object.keys(out).length ? out : raw;
+          _emojiFilterInProgress = false;
+          const panel = $("emojiPanel");
+          if (panel && !panel.classList.contains("hidden")) {
+            renderEmojiPanel();
+          }
+        }
+      };
+      schedule(step);
     } catch (_) {
-      return raw;
+      _filteredEmojiCatalog = raw;
+      _emojiFilterInProgress = false;
     }
   }
 
   function getEmojiCatalog() {
     if (_filteredEmojiCatalog) return _filteredEmojiCatalog;
     const raw = (window.OUTPOST_EMOJIS && Object.keys(window.OUTPOST_EMOJIS).length) ? window.OUTPOST_EMOJIS : EMOJI_CATALOG;
-    _filteredEmojiCatalog = buildSupportedEmojiCatalog(raw);
-    return _filteredEmojiCatalog;
+    startSupportedEmojiCatalogBuild(raw);
+    return raw;
   }
 
   function clampEmojiPanel() {
     const panel = $("emojiPanel");
     if (!panel || panel.classList.contains("hidden")) return;
+    const vp = uiViewport();
     const pw = panel.offsetWidth || 344;
     const ph = panel.offsetHeight || 380;
     const curLeft = parseFloat(panel.style.left) || 12;
     const curTop = parseFloat(panel.style.top) || 12;
-    const left = Math.max(12, Math.min(window.innerWidth - pw - 12, curLeft));
-    const top = Math.max(12, Math.min(window.innerHeight - ph - 12, curTop));
+    const left = Math.max(12, Math.min(vp.w - pw - 12, curLeft));
+    const top = Math.max(12, Math.min(vp.h - ph - 12, curTop));
     panel.style.left = `${left}px`;
     panel.style.top = `${top}px`;
   }
@@ -6316,12 +6438,13 @@
 
   function openEmojiPanel(mode, anchorEl, msgKey = "") {
     // Measure anchor BEFORE closing reactPicker/contextMenu (hidden elements return 0,0!)
+    const vp = uiViewport();
     const rect = anchorEl && anchorEl.getBoundingClientRect
-      ? anchorEl.getBoundingClientRect()
-      : { left: window.innerWidth / 2 - 172, top: window.innerHeight / 2 - 190, bottom: window.innerHeight / 2 };
+      ? uiRect(anchorEl)
+      : { left: vp.w / 2 - 172, top: vp.h / 2 - 190, bottom: vp.h / 2, width: 0, height: 0 };
     const anchorValid = rect.width > 0 || rect.height > 0 || rect.left > 0 || rect.top > 0;
-    const baseLeft = anchorValid ? rect.left : (window.innerWidth / 2 - 172);
-    const baseTop = anchorValid ? rect.top : (window.innerHeight / 2 - 190);
+    const baseLeft = anchorValid ? rect.left : (vp.w / 2 - 172);
+    const baseTop = anchorValid ? rect.top : (vp.h / 2 - 190);
     const baseBottom = anchorValid ? rect.bottom : (baseTop + 28);
 
     closeReactPicker();
@@ -6334,8 +6457,8 @@
 
     const pw = panel.offsetWidth || 344;
     const ph = panel.offsetHeight || 380;
-    const left = Math.max(12, Math.min(window.innerWidth - pw - 12, baseLeft));
-    const maxTop = Math.max(12, window.innerHeight - ph - 12);
+    const left = Math.max(12, Math.min(vp.w - pw - 12, baseLeft));
+    const maxTop = Math.max(12, vp.h - ph - 12);
     let top = baseTop > ph + 16 ? baseTop - ph - 10 : baseBottom + 8;
     top = Math.max(12, Math.min(maxTop, top));
     panel.style.left = `${left}px`;
@@ -6382,10 +6505,11 @@
       (hasMyReact ? `<button class="react-clear-btn" data-pick-emoji="" title="Remove your reaction">✕</button>` : "");
     picker.classList.remove("hidden");
 
-    const rect = anchorEl.getBoundingClientRect();
+    const vp = uiViewport();
+    const rect = uiRect(anchorEl);
     const pw = picker.offsetWidth || 290;
     const ph = picker.offsetHeight || 40;
-    const left = Math.max(12, Math.min(window.innerWidth - pw - 12, rect.left - pw / 2 + rect.width / 2));
+    const left = Math.max(12, Math.min(vp.w - pw - 12, rect.left - pw / 2 + rect.width / 2));
     const top = rect.top > ph + 16 ? rect.top - ph - 8 : rect.bottom + 8;
     picker.style.left = `${left}px`;
     picker.style.top = `${top}px`;
@@ -6430,10 +6554,11 @@
       `<div class="rx-pop-foot">${esc(footLabel)}</div>`;
     pop.classList.remove("hidden");
 
-    const rect = chip.getBoundingClientRect();
+    const vp = uiViewport();
+    const rect = uiRect(chip);
     const popW = pop.offsetWidth || 220;
     const popH = pop.offsetHeight || 96;
-    const left = Math.max(10, Math.min(window.innerWidth - popW - 10, rect.left + rect.width / 2 - popW / 2));
+    const left = Math.max(10, Math.min(vp.w - popW - 10, rect.left + rect.width / 2 - popW / 2));
     const top = rect.top - popH - 8 > 44 ? rect.top - popH - 8 : rect.bottom + 8;
     pop.style.left = `${left}px`;
     pop.style.top = `${top}px`;
@@ -6587,6 +6712,7 @@
           </button>`;
       })
       .join("");
+    $("paletteResults").querySelector(".palette-item.selected")?.scrollIntoView({ block: "nearest" });
   }
 
   function activatePaletteItem(idx) {
@@ -6635,10 +6761,12 @@
     menu.setAttribute("role", "menu");
     menu.classList.remove("hidden");
 
+    const pt = uiPoint(x, y);
+    const vp = uiViewport();
     const mw = menu.offsetWidth || 215;
     const mh = menu.offsetHeight || 200;
-    const left = Math.max(8, Math.min(window.innerWidth - mw - 8, x));
-    const top = Math.max(8, Math.min(window.innerHeight - mh - 8, y));
+    const left = Math.max(8, Math.min(vp.w - mw - 8, pt.x));
+    const top = Math.max(8, Math.min(vp.h - mh - 8, pt.y));
     menu.style.left = `${left}px`;
     menu.style.top = `${top}px`;
 
@@ -6764,7 +6892,7 @@
     document.querySelectorAll("#accentSwatches button").forEach((b) =>
       b.classList.toggle("active", b.dataset.color.toLowerCase() === (cfg.accent || "").toLowerCase())
     );
-    const acc = cfg.accent || "#638cff";
+    const acc = cfg.accent || "#e06738";
     $("accentInput").value = acc;
     if ($("accentHexLabel")) $("accentHexLabel").textContent = acc.toLowerCase();
     const bgCol = (cfg.bgColor || "").trim().toLowerCase();
@@ -6829,7 +6957,7 @@
 
   function renderProfileCardHtml(p, loading = false) {
     const name = p.displayName || "User";
-    const avHtml = p.avatarUrl ? `<img src="${p.avatarUrl}" alt="" />` : esc(initials(name));
+    const avHtml = p.avatarUrl ? `<img src="${esc(p.avatarUrl)}" alt="" />` : esc(initials(name));
     const stCls = statusClass(p.status || "");
     const stLabel = normalizeStatusLabel(p.status || "") || "Offline";
     const rows = [];
@@ -6871,7 +6999,7 @@
   async function openProfileCard(anchorEl, chatKey, displayName) {
     const pop = $("profileCardPopover");
     if (!pop || !anchorEl) return;
-    const rect = anchorEl.getBoundingClientRect();
+    const rect = uiRect(anchorEl);
     const cached = (state.contacts || []).find((c) =>
       (chatKey && (c.userKey || "").toLowerCase().split("/")[0] === String(chatKey).toLowerCase().split("/")[0]) ||
       (displayName && (c.displayName || "").toLowerCase() === String(displayName).toLowerCase())
@@ -6891,11 +7019,9 @@
     };
     pop.innerHTML = renderProfileCardHtml(initial, true);
     pop.classList.remove("hidden");
-    const scale = Math.max(0.85, Math.min(1.2, Number(state.config.uiScale || 100) / 100));
-    const vw = window.innerWidth / scale;
-    const vh = window.innerHeight / scale;
-    const left = Math.max(12, Math.min(rect.left, vw - 304));
-    const top = Math.max(12, Math.min(rect.bottom + 8, vh - pop.offsetHeight - 16));
+    const vp = uiViewport();
+    const left = Math.max(12, Math.min(rect.left, vp.w - 304));
+    const top = Math.max(12, Math.min(rect.bottom + 8, vp.h - pop.offsetHeight - 16));
     pop.style.left = `${left}px`;
     pop.style.top = `${top}px`;
 
@@ -6929,7 +7055,7 @@
     if ($("profileAvatarPreview")) {
       const cachedAv = cachedSelf && cachedSelf.avatarUrl;
       $("profileAvatarPreview").innerHTML = cachedAv
-        ? `<img src="${cachedAv}" alt="" />`
+        ? `<img src="${esc(cachedAv)}" alt="" />`
         : esc(initials((cachedSelf && cachedSelf.displayName) || meName));
     }
     if ($("profilePhotoStatus")) $("profilePhotoStatus").textContent = "Changes apply when you click Save Changes below.";
@@ -6942,7 +7068,7 @@
       if ($("profilePhoneInput")) $("profilePhoneInput").value = p.phone || "";
       if ($("profileAvatarPreview") && !profileDraft.photoPath && !profileDraft.removePhoto) {
         $("profileAvatarPreview").innerHTML = p.avatarUrl
-          ? `<img src="${p.avatarUrl}" alt="" />`
+          ? `<img src="${esc(p.avatarUrl)}" alt="" />`
           : esc(initials(p.displayName || meName));
       }
     } catch (_) {}
@@ -7061,14 +7187,18 @@
 
     let info = state.update;
     if (forceCheck || !info) {
-      info = await api().CheckForUpdates();
-      state.update = info;
-      renderUpdateIndicators();
+      try {
+        info = await api().CheckForUpdates();
+        state.update = info;
+        renderUpdateIndicators();
+      } catch (err) {
+        info = { error: String(err).replace(/^Error:\s*/i, "") || "Update check failed" };
+      }
     }
 
-    if (info.error) {
+    if (!info || info.error) {
       $("updateTitle").textContent = "Update Check Failed";
-      $("updateNotes").textContent = info.error;
+      $("updateNotes").textContent = (info && info.error) || "Could not check for updates.";
       return;
     }
 
@@ -7084,6 +7214,17 @@
       $("updateMeta").textContent = `v${info.currentVersion} is the latest release · ${channelLabel}`;
       $("updateNotes").innerHTML = renderMarkdown(info.releaseNotes || "No newer GitHub Release found.");
     }
+  }
+
+  function setActiveRailTab(tab) {
+    const nextTab = tab || "all";
+    state.tab = nextTab;
+    document.querySelectorAll("#railNav .rail-btn[data-tab]").forEach((b) => {
+      const isAct = b.dataset.tab === nextTab;
+      b.classList.toggle("active", isAct);
+      if (isAct) b.setAttribute("aria-current", "page");
+      else b.removeAttribute("aria-current");
+    });
   }
 
   function wireUI() {
@@ -7136,10 +7277,74 @@
 
     const doLogout = async () => {
       closeSettings(true);
-      $("statusPopover").classList.add("hidden");
-      state.activeConvo = null;
-      const data = await api().Logout();
-      hydrate(data, false);
+      $("statusPopover")?.classList.add("hidden");
+      $("presetPopover")?.classList.add("hidden");
+      closeContextMenu(false);
+      closeReactPicker();
+      closeEmojiPanel();
+      closeMentionPopover();
+      closeProfileCard();
+      closeForwardModal();
+      closeGroupChatModal();
+      closeEditRoomModal();
+      closeJumpDateModal();
+      closePalette();
+      hideSeenReadersPopover();
+      hideReactionPopover();
+      $("mdPreviewBackdrop")?.classList.add("hidden");
+      $("updateBackdrop")?.classList.add("hidden");
+      if (window.OutpostPhotoViewer) window.OutpostPhotoViewer.close();
+      else $("lightboxBackdrop")?.classList.add("hidden");
+
+      state.activeConvo = "";
+      setActiveRailTab("all");
+      state.search = "";
+      if ($("searchInput")) $("searchInput").value = "";
+      state.unreadOnly = false;
+      state.chatSearch = "";
+      state.chatSearchMatches = [];
+      state.chatSearchIdx = 0;
+      $("chatSearchBar")?.classList.add("hidden");
+      if ($("chatSearchInput")) $("chatSearchInput").value = "";
+      state.drafts.clear();
+      state.unreadByConvo.clear();
+      state.readSentIds.clear();
+      state.freshIds.clear();
+      state.imageCache.clear();
+      state.mdCache.clear();
+      clearPendingAttachments();
+      setReplyTarget(null);
+      setEditTarget(null);
+      setNeedAck(false);
+      if ($("composerInput")) {
+        $("composerInput").value = "";
+        $("composerInput").style.height = "auto";
+      }
+      clearTimeout(state.typingSentTimer);
+      state.typingSentActive = false;
+      clearTypingForConvo();
+      state.inspectorOpen = false;
+      state.inspectorConvoKey = "";
+      state.inspectorHeroSig = "";
+      state.inspectorSearch = "";
+      for (const url of avatarBlobCache.values()) {
+        if (typeof url === "string" && url.startsWith("blob:")) {
+          try { URL.revokeObjectURL(url); } catch (_) {}
+        }
+      }
+      avatarBlobCache.clear();
+      contactAvatarMap.clear();
+      roomAvatarMap.clear();
+      missingImagePaths.clear();
+      recentTabLastUsed.clear();
+      invalidateConvoCache();
+
+      try {
+        const data = await api().Logout();
+        hydrate(data, false);
+      } catch (err) {
+        showToast(String(err).replace(/^Error:\s*/i, ""), "error", 3200);
+      }
     };
     $("popoverLogoutBtn").onclick = doLogout;
     $("settingsLogoutBtn").onclick = doLogout;
@@ -7164,7 +7369,7 @@
           if ($("profilePhotoStatus")) $("profilePhotoStatus").textContent = `Selected: ${picked.split(/[\\/]/).pop()}`;
           const dataUrl = await api()?.GetImageDataURL?.(picked);
           if (dataUrl && $("profileAvatarPreview")) {
-            $("profileAvatarPreview").innerHTML = `<img src="${dataUrl}" alt="" />`;
+            $("profileAvatarPreview").innerHTML = `<img src="${esc(dataUrl)}" alt="" />`;
           }
         } catch (err) {
           showToast(String(err).replace(/^Error:\s*/i, ""), "error", 3000);
@@ -7187,35 +7392,6 @@
     ["profileTitleInput", "profileEmailInput", "profilePhoneInput"].forEach((id) => {
       if ($(id)) $(id).addEventListener("input", () => { profileDraft.dirty = true; });
     });
-
-    if ($("saveProfileBtn")) {
-      $("saveProfileBtn").onclick = async () => {
-        const btn = $("saveProfileBtn");
-        btn.disabled = true;
-        btn.textContent = "Saving…";
-        try {
-          await api().SaveMyProfile({
-            title: ($("profileTitleInput")?.value || "").trim(),
-            email: ($("profileEmailInput")?.value || "").trim(),
-            phone: ($("profilePhoneInput")?.value || "").trim(),
-            photoPath: profileDraft.photoPath,
-            removePhoto: profileDraft.removePhoto,
-          });
-          profileDraft = { photoPath: "", removePhoto: false, dirty: false };
-          if ($("profilePhotoStatus")) $("profilePhotoStatus").textContent = "Saved";
-          renderStatus();
-          renderSidebar();
-          renderHeader();
-          if (state.activeConvo) renderTimeline(false);
-          showToast("Profile updated", "success", 2000);
-        } catch (err) {
-          showToast(String(err).replace(/^Error:\s*/i, ""), "error", 3500);
-        } finally {
-          btn.disabled = false;
-          btn.textContent = "Save Profile";
-        }
-      };
-    }
 
     $("myStatusBtn").onclick = (e) => {
       e.stopPropagation();
@@ -7262,8 +7438,8 @@
     }
 
     if ($("chatHeaderInfo")) {
-      $("chatHeaderInfo").onclick = (e) => {
-        e.stopPropagation();
+      const openHeaderInfo = (e) => {
+        if (e) e.stopPropagation();
         const cur = getActiveConversationObj();
         if (!cur) return;
         if (cur.isRoom) {
@@ -7273,6 +7449,13 @@
           return;
         }
         openProfileCard($("chatHeaderInfo"), cur.chatKey || "", cur.title || "");
+      };
+      $("chatHeaderInfo").onclick = openHeaderInfo;
+      $("chatHeaderInfo").onkeydown = (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          openHeaderInfo(e);
+        }
       };
     }
 
@@ -7318,12 +7501,12 @@
       };
       const clampSidebarW = (w) => {
         const inspW = state.inspectorOpen ? getCurrentInspectorW() : 0;
-        const maxAllowed = Math.max(SIDEBAR_MIN, Math.min(SIDEBAR_MAX, window.innerWidth - RAIL_W - inspW - MIN_CHAT_STAGE));
+        const maxAllowed = Math.max(SIDEBAR_MIN, Math.min(SIDEBAR_MAX, uiViewport().w - RAIL_W - inspW - MIN_CHAT_STAGE));
         return Math.round(Math.max(SIDEBAR_MIN, Math.min(maxAllowed, w)));
       };
       const clampInspectorW = (w) => {
         const sbW = getCurrentSidebarW();
-        const maxAllowed = Math.max(INSP_MIN, Math.min(INSP_MAX, window.innerWidth - RAIL_W - sbW - MIN_CHAT_STAGE));
+        const maxAllowed = Math.max(INSP_MIN, Math.min(INSP_MAX, uiViewport().w - RAIL_W - sbW - MIN_CHAT_STAGE));
         return Math.round(Math.max(INSP_MIN, Math.min(maxAllowed, w)));
       };
 
@@ -7344,7 +7527,7 @@
           let latestW = startW;
 
           const onMove = (ev) => {
-            latestW = clampSidebarW(startW + (ev.clientX - startX));
+            latestW = clampSidebarW(startW + (ev.clientX - startX) / getUiScale());
             document.documentElement.style.setProperty("--sidebar-width", `${latestW}px`);
           };
           const onUp = () => {
@@ -7386,7 +7569,7 @@
           let latestW = startW;
 
           const onMove = (ev) => {
-            latestW = clampInspectorW(startW + (startX - ev.clientX));
+            latestW = clampInspectorW(startW + (startX - ev.clientX) / getUiScale());
             document.documentElement.style.setProperty("--inspector-width", `${latestW}px`);
           };
           const onUp = () => {
@@ -7440,10 +7623,11 @@
       if (sortBtn) {
         e.stopPropagation();
         const rect = sortBtn.getBoundingClientRect();
+        const z = getUiScale();
         const opts = getInspectorSortOptions(state.inspectorTab);
         showContextMenu(
-          rect.right - 180,
-          rect.bottom + 4,
+          rect.right - 180 * z,
+          rect.bottom + 4 * z,
           opts.map((opt) => ({
             label: `${state.inspectorSort === opt.id ? "✓ " : "   "}${opt.label}`,
             action: () => {
@@ -7481,8 +7665,6 @@
           $("chatSearchInput").focus();
         } else if (act === "buzz") {
           executeSend("buzz");
-        } else if (act === "rename-room" && cur.isRoom) {
-          openRenameGroupModal(cur);
         } else if (act === "edit-room" && cur.isRoom) {
           openEditRoomModal(cur);
         } else if (act === "add-member" && cur.isRoom) {
@@ -7558,10 +7740,7 @@
       if (!btn) return;
       const nextTab = btn.dataset.tab;
       if (state.tab === nextTab) return;
-      state.tab = nextTab;
-      document.querySelectorAll("#railNav .rail-btn").forEach((b) =>
-        b.classList.toggle("active", b === btn)
-      );
+      setActiveRailTab(nextTab);
       renderSidebar();
     };
 
@@ -7597,14 +7776,6 @@
       };
     }
     if ($("confirmGroupModalBtn")) $("confirmGroupModalBtn").onclick = submitGroupChatModal;
-    if ($("closeRenameGroupBtn")) $("closeRenameGroupBtn").onclick = closeRenameGroupModal;
-    if ($("cancelRenameGroupBtn")) $("cancelRenameGroupBtn").onclick = closeRenameGroupModal;
-    if ($("renameGroupBackdrop")) {
-      $("renameGroupBackdrop").onclick = (e) => {
-        if (e.target === $("renameGroupBackdrop")) closeRenameGroupModal();
-      };
-    }
-    if ($("confirmRenameGroupBtn")) $("confirmRenameGroupBtn").onclick = submitRenameGroup;
     if ($("closeEditRoomBtn")) $("closeEditRoomBtn").onclick = closeEditRoomModal;
     if ($("cancelEditRoomBtn")) $("cancelEditRoomBtn").onclick = closeEditRoomModal;
     if ($("editRoomBackdrop")) {
@@ -7651,11 +7822,11 @@
         };
       }
     }
-    if ($("renameGroupInput")) {
-      $("renameGroupInput").onkeydown = (e) => {
+    if ($("editRoomNameInput")) {
+      $("editRoomNameInput").onkeydown = (e) => {
         if (e.key === "Enter") {
           e.preventDefault();
-          submitRenameGroup();
+          submitEditRoom();
         }
       };
     }
@@ -7674,7 +7845,8 @@
       if (!nm) return;
       const c = (state.contacts || []).find((x) => (x.displayName || "").trim().toLowerCase() === nm);
       if (!c) return;
-      state.tab = "messages";
+      setActiveRailTab("all");
+      renderSidebar();
       selectConversation("dm:" + (c.displayName || "").trim().toLowerCase());
     });
 
@@ -7823,6 +7995,13 @@
       if (e.target.closest("#unpinBannerBtn")) return;
       if ($("pinBanner")._pinData) jumpToPinnedMessage($("pinBanner")._pinData);
     };
+    $("pinBanner").onkeydown = (e) => {
+      if (e.target.closest("#unpinBannerBtn")) return;
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        if ($("pinBanner")._pinData) jumpToPinnedMessage($("pinBanner")._pinData);
+      }
+    };
     $("unpinBannerBtn").onclick = (e) => {
       e.stopPropagation();
       pinOrUnpinMessage(null, true);
@@ -7941,12 +8120,13 @@
         if (e.target.closest("[data-rtab-close]")) return;
         const tab = e.target.closest(".recent-tab[data-rtab]");
         if (!tab || rList.children.length < 2) return;
+        const px = uiPoint(e.clientX, 0).x;
         tabDrag = {
           tab,
           key: tab.dataset.rtab,
           pointerId: e.pointerId,
-          startX: e.clientX,
-          anchorX: e.clientX,
+          startX: px,
+          anchorX: px,
           dx: 0,
           dragging: false,
           moved: false,
@@ -7955,8 +8135,9 @@
 
       rList.addEventListener("pointermove", (e) => {
         if (!tabDrag || e.pointerId !== tabDrag.pointerId) return;
+        const px = uiPoint(e.clientX, 0).x;
         if (!tabDrag.dragging) {
-          if (Math.abs(e.clientX - tabDrag.startX) < 5) return;
+          if (Math.abs(px - tabDrag.startX) < 5) return;
           tabDrag.dragging = true;
           tabDrag.tab.classList.add("dragging");
           rList.classList.add("dragging-tabs");
@@ -7966,11 +8147,11 @@
         }
 
         const tab = tabDrag.tab;
-        const listRect = rList.getBoundingClientRect();
-        const curRect = tab.getBoundingClientRect();
+        const listRect = uiRect(rList);
+        const curRect = uiRect(tab);
         const baseLeft = curRect.left - tabDrag.dx;
         const baseRight = curRect.right - tabDrag.dx;
-        let dx = e.clientX - tabDrag.anchorX;
+        let dx = px - tabDrag.anchorX;
         const minDx = listRect.left - baseLeft;
         const maxDx = listRect.right - baseRight;
         dx = Math.max(minDx, Math.min(maxDx, dx));
@@ -7980,17 +8161,17 @@
         const midX = baseLeft + dx + curRect.width / 2;
         const prev = tab.previousElementSibling;
         if (prev && prev.matches(".recent-tab[data-rtab]")) {
-          const prevRect = prev.getBoundingClientRect();
+          const prevRect = uiRect(prev);
           if (midX < prevRect.left + prevRect.width / 2) {
-            const beforeLeft = tab.getBoundingClientRect().left;
+            const beforeLeft = uiRect(tab).left;
             const prevBeforeLeft = prevRect.left;
             rList.insertBefore(tab, prev);
-            const afterLeft = tab.getBoundingClientRect().left;
+            const afterLeft = uiRect(tab).left;
             const shift = afterLeft - beforeLeft;
             tabDrag.anchorX += shift;
-            tabDrag.dx = e.clientX - tabDrag.anchorX;
+            tabDrag.dx = px - tabDrag.anchorX;
             tab.style.transform = `translate3d(${tabDrag.dx}px, 0, 0)`;
-            const prevShift = prevBeforeLeft - prev.getBoundingClientRect().left;
+            const prevShift = prevBeforeLeft - uiRect(prev).left;
             if (prevShift && typeof prev.animate === "function") {
               prev.animate(
                 [{ transform: `translate3d(${prevShift}px, 0, 0)` }, { transform: "translate3d(0, 0, 0)" }],
@@ -8003,17 +8184,17 @@
         }
         const next = tab.nextElementSibling;
         if (next && next.matches(".recent-tab[data-rtab]")) {
-          const nextRect = next.getBoundingClientRect();
+          const nextRect = uiRect(next);
           if (midX > nextRect.left + nextRect.width / 2) {
-            const beforeLeft = tab.getBoundingClientRect().left;
+            const beforeLeft = uiRect(tab).left;
             const nextBeforeLeft = nextRect.left;
             rList.insertBefore(next, tab);
-            const afterLeft = tab.getBoundingClientRect().left;
+            const afterLeft = uiRect(tab).left;
             const shift = afterLeft - beforeLeft;
             tabDrag.anchorX += shift;
-            tabDrag.dx = e.clientX - tabDrag.anchorX;
+            tabDrag.dx = px - tabDrag.anchorX;
             tab.style.transform = `translate3d(${tabDrag.dx}px, 0, 0)`;
-            const nextShift = nextBeforeLeft - next.getBoundingClientRect().left;
+            const nextShift = nextBeforeLeft - uiRect(next).left;
             if (nextShift && typeof next.animate === "function") {
               next.animate(
                 [{ transform: `translate3d(${nextShift}px, 0, 0)` }, { transform: "translate3d(0, 0, 0)" }],
@@ -8034,18 +8215,42 @@
       rList.addEventListener("lostpointercapture", () => finishTabDrag(true));
 
       rList.addEventListener("keydown", (e) => {
-        if (!e.altKey || (e.key !== "ArrowLeft" && e.key !== "ArrowRight")) return;
+        const closeBtn = e.target.closest("[data-rtab-close]");
+        if (closeBtn && (e.key === "Enter" || e.key === " ")) {
+          e.preventDefault();
+          e.stopPropagation();
+          closeRecentTab(closeBtn.dataset.rtabClose);
+          return;
+        }
         const tab = e.target.closest(".recent-tab[data-rtab]");
         if (!tab) return;
-        e.preventDefault();
-        if (e.key === "ArrowLeft" && tab.previousElementSibling) {
-          rList.insertBefore(tab, tab.previousElementSibling);
-          tab.focus();
-          commitRecentTabOrder();
-        } else if (e.key === "ArrowRight" && tab.nextElementSibling) {
-          rList.insertBefore(tab.nextElementSibling, tab);
-          tab.focus();
-          commitRecentTabOrder();
+        if (e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+          e.preventDefault();
+          if (e.key === "ArrowLeft" && tab.previousElementSibling) {
+            rList.insertBefore(tab, tab.previousElementSibling);
+            tab.focus();
+            commitRecentTabOrder();
+          } else if (e.key === "ArrowRight" && tab.nextElementSibling) {
+            rList.insertBefore(tab.nextElementSibling, tab);
+            tab.focus();
+            commitRecentTabOrder();
+          }
+          return;
+        }
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          selectConversation(tab.dataset.rtab);
+        } else if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "Home" || e.key === "End") {
+          const tabs = Array.from(rList.querySelectorAll(".recent-tab[data-rtab]"));
+          if (!tabs.length) return;
+          e.preventDefault();
+          const idx = tabs.indexOf(tab);
+          let nextIdx = idx;
+          if (e.key === "ArrowLeft") nextIdx = (idx - 1 + tabs.length) % tabs.length;
+          else if (e.key === "ArrowRight") nextIdx = (idx + 1) % tabs.length;
+          else if (e.key === "Home") nextIdx = 0;
+          else if (e.key === "End") nextIdx = tabs.length - 1;
+          tabs[nextIdx]?.focus();
         }
       });
 
@@ -8239,8 +8444,8 @@
           retryBtn.textContent = "Retrying…";
           api()?.SendMessage({
             targetName: cur.title,
-            targetKey: cur.chatKey || "",
-            isRoom: !!cur.isRoom,
+            targetKey: cur.chatKey || (cur.isRoom ? String(cur.key || "").replace(/^room:/, "") : ""),
+            targetType: cur.isRoom ? "room" : "dm",
             mode: "file",
             filePath: fp,
           }).then((res) => {
@@ -8398,6 +8603,14 @@
       if (e.target.closest(".reaction-chip")) hideReactionPopover();
     });
     timelineEl.addEventListener("scroll", hideReactionPopover, { passive: true });
+    timelineEl.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      const jumpReply = e.target.closest(".reply-quote[data-jump-msg]");
+      if (jumpReply) {
+        e.preventDefault();
+        jumpToMessage(jumpReply.dataset.jumpMsg, "");
+      }
+    });
 
     // Markdown modal wiring
     const closeMdModal = () => $("mdPreviewBackdrop").classList.add("hidden");
@@ -8434,8 +8647,7 @@
 
     $("chatSearchInput").oninput = (e) => {
       state.chatSearch = e.target.value;
-      state.chatSearchIdx = Math.max(0, state.chatSearchMatches.length - 1);
-      runChatSearch(true);
+      runChatSearch(true, true);
     };
     $("chatSearchInput").onkeydown = (e) => {
       if (e.key === "Enter") {
@@ -8494,38 +8706,53 @@
         const queue = [...state.pendingAttaches];
         const total = queue.length;
         let captionSent = false;
-        for (let i = 0; i < queue.length; i++) {
-          const att = queue[i];
-          if (att.savePromise) {
-            try { await att.savePromise; } catch (_) {}
-          }
-          if (!att.path) continue;
-          att.uploading = true;
-          renderAttachQueue();
-          if (total > 1) {
-            showToast(`Sending ${i + 1}/${total}: ${att.name}…`, "", 2000);
-          }
-          const caption = i === queue.length - 1 ? text : "";
-          const ok = await executeSend("file", caption, att.path);
-          att.uploading = false;
-          if (ok) {
-            if (caption) captionSent = true;
-            revokeAttachmentThumb(att);
-            state.pendingAttaches = state.pendingAttaches.filter((x) => x !== att && x.path !== att.path);
+        let replyAllowed = Boolean(state.replyTo);
+        state.sending = true;
+        $("sendBtn").disabled = true;
+        try {
+          for (let i = 0; i < queue.length; i++) {
+            const att = queue[i];
+            if (att.savePromise) {
+              try { await att.savePromise; } catch (_) {}
+            }
+            if (!att.path) continue;
+            att.uploading = true;
             renderAttachQueue();
-          } else {
-            renderAttachQueue();
+            if (total > 1) {
+              showToast(`Sending ${i + 1}/${total}: ${att.name}…`, "", 2000);
+            }
+            const caption = i === queue.length - 1 ? text : "";
+            const ok = await executeSend("file", caption, att.path, "", {
+              keepLock: true,
+              allowReply: replyAllowed,
+            });
+            att.uploading = false;
+            if (ok) {
+              replyAllowed = false;
+              if (caption) captionSent = true;
+              revokeAttachmentThumb(att);
+              state.pendingAttaches = state.pendingAttaches.filter((x) => x !== att && x.path !== att.path);
+              renderAttachQueue();
+            } else {
+              renderAttachQueue();
+            }
           }
+          if (captionSent) {
+            $("composerInput").value = "";
+            $("composerInput").style.height = "auto";
+            state.drafts.delete(state.activeConvo);
+            sendTypingState(false);
+          } else if (text) {
+            await executeSend("chat", text, "", "", {
+              keepLock: true,
+              allowReply: replyAllowed,
+            });
+          }
+          setNeedAck(false);
+        } finally {
+          state.sending = false;
+          $("sendBtn").disabled = false;
         }
-        if (captionSent) {
-          $("composerInput").value = "";
-          $("composerInput").style.height = "auto";
-          state.drafts.delete(state.activeConvo);
-          sendTypingState(false);
-        } else if (text) {
-          await executeSend("chat", text);
-        }
-        setNeedAck(false);
         return;
       }
       await executeSend("chat");
@@ -8555,10 +8782,24 @@
       }
     };
     $("sendAsMdBtn").onclick = async () => {
-      if (state.pendingAttaches.length !== 1) return;
+      if (state.sending || state.pendingAttaches.length !== 1) return;
       const att = state.pendingAttaches[0];
-      await executeSend("file", "__SEND_MD_CONTENT__", att.path);
-      clearPendingAttachments();
+      state.sending = true;
+      $("sendBtn").disabled = true;
+      try {
+        if (att.savePromise) {
+          try { await att.savePromise; } catch (_) {}
+        }
+        if (!att.path) {
+          showToast("Attachment is still preparing or failed to save", "error", 2500);
+          return;
+        }
+        const ok = await executeSend("file", "__SEND_MD_CONTENT__", att.path, "", { keepLock: true });
+        if (ok) clearPendingAttachments();
+      } finally {
+        state.sending = false;
+        $("sendBtn").disabled = false;
+      }
     };
 
     $("attachBtn").onclick = async () => {
@@ -8884,6 +9125,12 @@
       $("emojiSearchInput").value = "";
       renderEmojiPanel();
     };
+    $("emojiCats").addEventListener("wheel", (e) => {
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        $("emojiCats").scrollLeft += e.deltaY;
+        e.preventDefault();
+      }
+    }, { passive: false });
     $("emojiGrid").onclick = (e) => {
       e.stopPropagation();
       const b = e.target.closest("[data-emoji-pick]");
@@ -9148,10 +9395,12 @@
     // Global keyboard shortcuts
     window.addEventListener("keydown", (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        if (!state.auth.authenticated) return;
         e.preventDefault();
         if ($("paletteBackdrop").classList.contains("hidden")) openPalette();
         else closePalette();
       } else if ((e.ctrlKey || e.metaKey) && e.key === "0") {
+        if (!state.auth.authenticated) return;
         e.preventDefault();
         state.config.uiScale = 100;
         if (state.draftConfig) state.draftConfig.uiScale = 100;
@@ -9214,12 +9463,15 @@
         if (!$("presetPopover").classList.contains("hidden")) { $("presetPopover").classList.add("hidden"); return; }
         if (!$("profileCardPopover").classList.contains("hidden")) { closeProfileCard(); return; }
         if (!$("statusPopover").classList.contains("hidden")) { $("statusPopover").classList.add("hidden"); return; }
-        if (!$("lightboxBackdrop").classList.contains("hidden")) { $("lightboxBackdrop").classList.add("hidden"); return; }
+        if (!$("lightboxBackdrop").classList.contains("hidden")) {
+          if (window.OutpostPhotoViewer) window.OutpostPhotoViewer.close();
+          else $("lightboxBackdrop").classList.add("hidden");
+          return;
+        }
         if (!$("mdPreviewBackdrop").classList.contains("hidden")) { $("mdPreviewBackdrop").classList.add("hidden"); return; }
         if (!$("updateBackdrop").classList.contains("hidden")) { $("updateBackdrop").classList.add("hidden"); return; }
         if (!$("forwardBackdrop").classList.contains("hidden")) { closeForwardModal(); return; }
         if (!$("groupChatBackdrop").classList.contains("hidden")) { closeGroupChatModal(); return; }
-        if (!$("renameGroupBackdrop").classList.contains("hidden")) { closeRenameGroupModal(); return; }
         if ($("editRoomBackdrop") && !$("editRoomBackdrop").classList.contains("hidden")) { closeEditRoomModal(); return; }
         if (!$("jumpDateBackdrop").classList.contains("hidden")) { closeJumpDateModal(); return; }
         if (!$("settingsBackdrop").classList.contains("hidden")) { requestCloseSettings(false); return; }
@@ -9498,15 +9750,6 @@
       };
     }
 
-    if ($("clearBgColorBtn")) {
-      $("clearBgColorBtn").onclick = () => {
-        if (!state.draftConfig) return;
-        state.draftConfig.bgColor = "";
-        syncSettingsUI(state.draftConfig);
-        applyAppearance(state.draftConfig);
-      };
-    }
-
     $("outgoingColorInput").oninput = (e) => {
       if (!state.draftConfig) return;
       state.draftConfig.outgoingColor = e.target.value;
@@ -9629,8 +9872,8 @@
 
     $("exportThemeBtn").onclick = () => {
       if (!state.draftConfig) return;
-      const { theme, accent, bgColor, outgoingColor, chatPattern, chatWallpaper, wallpaperDim, wallpaperMatchSaturation, wallpaperMatchBrightness, fontFamily, chatStyle, density, fontSize, bubbleRadius, sidebarWidth, messageMaxWidth, showAvatars, use24Hour, customCss } = state.draftConfig;
-      const json = JSON.stringify({ theme, accent, bgColor, outgoingColor, chatPattern, chatWallpaper, wallpaperDim, wallpaperMatchSaturation, wallpaperMatchBrightness, fontFamily, chatStyle, density, fontSize, bubbleRadius, sidebarWidth, messageMaxWidth, showAvatars, use24Hour, customCss }, null, 2);
+      const { theme, accent, bgColor, outgoingColor, chatPattern, chatWallpaper, wallpaperDim, wallpaperMatchSaturation, wallpaperMatchBrightness, fontFamily, chatStyle, density, fontSize, uiScale, bubbleRadius, sidebarWidth, messageMaxWidth, showAvatars, use24Hour, customCss } = state.draftConfig;
+      const json = JSON.stringify({ theme, accent, bgColor, outgoingColor, chatPattern, chatWallpaper, wallpaperDim, wallpaperMatchSaturation, wallpaperMatchBrightness, fontFamily, chatStyle, density, fontSize, uiScale: uiScale || 100, bubbleRadius, sidebarWidth, messageMaxWidth, showAvatars, use24Hour, customCss }, null, 2);
       navigator.clipboard?.writeText(json).then(() => showToast("Theme JSON copied to clipboard", "success", 2200));
     };
 
@@ -9642,16 +9885,22 @@
         const allowedKeys = [
           "theme", "accent", "bgColor", "outgoingColor", "chatPattern", "chatWallpaper", "wallpaperDim",
           "wallpaperMatchSaturation", "wallpaperMatchBrightness",
-          "fontFamily", "chatStyle", "density", "fontSize", "bubbleRadius", "sidebarWidth",
+          "fontFamily", "chatStyle", "density", "fontSize", "uiScale", "bubbleRadius", "sidebarWidth",
           "messageMaxWidth", "showAvatars", "use24Hour", "customCss"
         ];
         for (const k of allowedKeys) {
           if (Object.prototype.hasOwnProperty.call(imported, k)) {
-            state.draftConfig[k] = imported[k];
+            if (k === "uiScale") {
+              const n = Number(imported[k]);
+              if (Number.isFinite(n)) state.draftConfig.uiScale = Math.max(85, Math.min(120, Math.round(n)));
+            } else {
+              state.draftConfig[k] = imported[k];
+            }
           }
         }
         syncSettingsUI(state.draftConfig);
         applyAppearance(state.draftConfig);
+        updateSettingsDirtyUI();
         showToast("Imported theme from clipboard", "success", 2200);
       } catch (_) {
         showToast("Clipboard does not contain valid theme JSON", "error", 3000);
@@ -9661,8 +9910,8 @@
     $("resetThemeBtn").onclick = () => {
       if (!state.draftConfig) return;
       Object.assign(state.draftConfig, {
-        theme: "obsidian",
-        accent: "#638cff",
+        theme: "ember",
+        accent: "#e06738",
         bgColor: "",
         outgoingColor: "",
         chatPattern: "none",
@@ -9674,6 +9923,7 @@
         chatStyle: "bubbles",
         density: "comfortable",
         fontSize: 14,
+        uiScale: 100,
         bubbleRadius: 15,
         sidebarWidth: 292,
         messageMaxWidth: 86,
@@ -9683,6 +9933,7 @@
       });
       syncSettingsUI(state.draftConfig);
       applyAppearance(state.draftConfig);
+      updateSettingsDirtyUI();
       showToast("Appearance reset to defaults", "success", 1800);
     };
 
@@ -9693,54 +9944,118 @@
     $("settingsBackdrop").addEventListener("change", () => updateSettingsDirtyUI());
     $("settingsBackdrop").addEventListener("click", () => setTimeout(updateSettingsDirtyUI, 0));
 
+    let settingsSaving = false;
     $("saveSettingsBtn").onclick = async () => {
-      if (!state.draftConfig) return;
-      state.draftConfig.showAvatars = $("showAvatarsToggle").checked;
-      state.draftConfig.use24Hour = $("use24HourToggle").checked;
-      state.draftConfig.enterToSend = $("enterToSendToggle").checked;
-      state.draftConfig.sendReadReceipts = $("sendReadReceiptsToggle").checked;
-      state.draftConfig.sendTyping = $("sendTypingToggle").checked;
-      state.draftConfig.renderMarkdown = $("renderMarkdownToggle").checked;
-      state.draftConfig.customCss = $("customCssInput").value;
-      state.draftConfig.doNotDisturb = $("dndToggle").checked;
-      state.draftConfig.desktopNotifications = $("desktopNotifToggle").checked;
-      state.draftConfig.notificationPreview = $("notifPreviewToggle").checked;
-      state.draftConfig.flashTaskbar = $("flashTaskbarToggle").checked;
-      state.draftConfig.closeToTray = $("closeToTrayToggle").checked;
-      state.draftConfig.autoStart = $("autoStartToggle").checked;
-      state.draftConfig.alwaysOnTop = $("alwaysOnTopToggle").checked;
-      state.draftConfig.showInlineImages = $("inlineImagesToggle").checked;
-      state.draftConfig.soundEnabled = $("soundSettingToggle").checked;
-      state.draftConfig.soundVolume = Number($("soundVolumeRange").value || 75);
-      state.draftConfig.autoCheckUpdates = $("autoUpdateToggle").checked;
-      const prereleaseChanged = Boolean(state.config?.includePrereleases) !== Boolean($("prereleaseToggle")?.checked);
-      state.draftConfig.includePrereleases = Boolean($("prereleaseToggle")?.checked);
+      if (!state.draftConfig || settingsSaving) return;
+      settingsSaving = true;
+      const saveBtn = $("saveSettingsBtn");
+      if (saveBtn) saveBtn.disabled = true;
+      try {
+        state.draftConfig.showAvatars = $("showAvatarsToggle").checked;
+        state.draftConfig.use24Hour = $("use24HourToggle").checked;
+        state.draftConfig.enterToSend = $("enterToSendToggle").checked;
+        state.draftConfig.sendReadReceipts = $("sendReadReceiptsToggle").checked;
+        state.draftConfig.sendTyping = $("sendTypingToggle").checked;
+        state.draftConfig.renderMarkdown = $("renderMarkdownToggle").checked;
+        state.draftConfig.customCss = $("customCssInput").value;
+        state.draftConfig.doNotDisturb = $("dndToggle").checked;
+        state.draftConfig.desktopNotifications = $("desktopNotifToggle").checked;
+        state.draftConfig.notificationPreview = $("notifPreviewToggle").checked;
+        state.draftConfig.flashTaskbar = $("flashTaskbarToggle").checked;
+        state.draftConfig.closeToTray = $("closeToTrayToggle").checked;
+        state.draftConfig.autoStart = $("autoStartToggle").checked;
+        state.draftConfig.alwaysOnTop = $("alwaysOnTopToggle").checked;
+        state.draftConfig.showInlineImages = $("inlineImagesToggle").checked;
+        state.draftConfig.soundEnabled = $("soundSettingToggle").checked;
+        state.draftConfig.soundVolume = Number($("soundVolumeRange").value || 75);
+        state.draftConfig.autoCheckUpdates = $("autoUpdateToggle").checked;
+        const prereleaseChanged = Boolean(state.config?.includePrereleases) !== Boolean($("prereleaseToggle")?.checked);
+        state.draftConfig.includePrereleases = Boolean($("prereleaseToggle")?.checked);
 
-      state.config = await api().SaveConfig(state.draftConfig);
-      if (prereleaseChanged) {
-        state.update = null;
-        renderUpdateIndicators();
+        state.config = await api().SaveConfig(state.draftConfig);
+        if (prereleaseChanged) {
+          state.update = null;
+          renderUpdateIndicators();
+        }
+        let profileSaved = false;
+        let profileErr = null;
+        if (profileDraft.dirty || profileDraft.photoPath || profileDraft.removePhoto) {
+          try {
+            await api().SaveMyProfile({
+              title: ($("profileTitleInput")?.value || "").trim(),
+              email: ($("profileEmailInput")?.value || "").trim(),
+              phone: ($("profilePhoneInput")?.value || "").trim(),
+              photoPath: profileDraft.photoPath,
+              removePhoto: profileDraft.removePhoto,
+            });
+            profileDraft = { photoPath: "", removePhoto: false, dirty: false };
+            profileSaved = true;
+          } catch (err) {
+            profileErr = err;
+            showToast(String(err).replace(/^Error:\s*/i, ""), "error", 3500);
+          }
+        }
+        closeSettings(false);
+        applyAppearance(state.config);
+        if (profileSaved) {
+          const data = await api().GetBootstrap();
+          hydrate(data, false);
+        } else {
+          renderStatus();
+          renderSidebar();
+          renderHeader();
+          if (state.activeConvo) renderTimeline(false, true);
+          if (state.inspectorOpen) renderInspector();
+        }
+        if (!profileErr) {
+          showToast("Settings saved", "success", 1800);
+        }
+      } catch (err) {
+        showToast(String(err).replace(/^Error:\s*/i, ""), "error", 3500);
+      } finally {
+        settingsSaving = false;
+        if (saveBtn) updateSettingsDirtyUI();
       }
-      if (profileDraft.dirty || profileDraft.photoPath || profileDraft.removePhoto) {
-        try {
-          await api().SaveMyProfile({
-            title: ($("profileTitleInput")?.value || "").trim(),
-            email: ($("profileEmailInput")?.value || "").trim(),
-            phone: ($("profilePhoneInput")?.value || "").trim(),
-            photoPath: profileDraft.photoPath,
-            removePhoto: profileDraft.removePhoto,
-          });
-          profileDraft = { photoPath: "", removePhoto: false, dirty: false };
-        } catch (err) {
-          showToast(String(err).replace(/^Error:\s*/i, ""), "error", 3500);
+    };
+
+    // Seen-by readers popover (wired in wireUI so it works regardless of Wails runtime)
+    document.addEventListener("mouseover", (e) => {
+      const pill = e.target.closest?.(".seen-pill");
+      if (!pill) return;
+      if (e.relatedTarget && pill.contains(e.relatedTarget)) return;
+      showSeenReadersPopover(pill);
+    });
+    document.addEventListener("click", (e) => {
+      const pill = e.target.closest?.(".seen-pill");
+      if (pill) showSeenReadersPopover(pill);
+    });
+    document.addEventListener("mouseout", (e) => {
+      const pill = e.target.closest?.(".seen-pill");
+      if (pill && !pill.contains(e.relatedTarget)) hideSeenReadersPopover();
+    });
+    document.addEventListener("focusin", (e) => {
+      const pill = e.target.closest?.(".seen-pill");
+      if (pill) showSeenReadersPopover(pill);
+    });
+    document.addEventListener("focusout", (e) => {
+      if (e.target.closest?.(".seen-pill")) hideSeenReadersPopover();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        hideSeenReadersPopover();
+        return;
+      }
+      if (e.key === "Enter" || e.key === " ") {
+        const pill = e.target.closest?.(".seen-pill");
+        if (pill) {
+          e.preventDefault();
+          const pop = $("seenReadersPopover");
+          if (pop && !pop.classList.contains("hidden")) hideSeenReadersPopover();
+          else showSeenReadersPopover(pill);
         }
       }
-      closeSettings(false);
-      applyAppearance(state.config);
-      const data = await api().GetBootstrap();
-      hydrate(data, false);
-      showToast("Settings saved", "success", 1800);
-    };
+    });
+    document.addEventListener("scroll", hideSeenReadersPopover, true);
   }
 
   function hydrate(data, forceScrollBottom = true) {
@@ -9823,6 +10138,7 @@
             state.imageCache.delete(cur.fileName);
             missingImagePaths.delete(cur.fileName);
           }
+          invalidateConvoCache();
           renderSidebar();
           if (state.activeConvo === messageConvoKey(cur)) renderTimeline(false);
         }
@@ -9844,8 +10160,9 @@
       if (!state.activeConvo) {
         state.activeConvo = key;
       } else if (state.activeConvo === key && !msg.isOutgoing) {
-        $("typingBar")?.classList.add("hidden");
-        clearTimeout(state.typingTimer);
+        const curObj = getActiveConversationObj();
+        const typingKey = curObj ? String(curObj.chatKey || curObj.title || "").toLowerCase() : "";
+        clearTypingForConvo(typingKey);
       }
 
       const isHistorical = (() => {
@@ -10095,36 +10412,12 @@
       $("updateProgressFill").style.width = pct + "%";
       $("updateProgressLabel").textContent = `Downloading update… ${pct}%`;
     });
-
-    document.addEventListener("mouseover", (e) => {
-      const pill = e.target.closest?.(".seen-pill");
-      if (!pill) return;
-      if (e.relatedTarget && pill.contains(e.relatedTarget)) return;
-      showSeenReadersPopover(pill);
-    });
-    document.addEventListener("click", (e) => {
-      const pill = e.target.closest?.(".seen-pill");
-      if (pill) showSeenReadersPopover(pill);
-    });
-    document.addEventListener("mouseout", (e) => {
-      const pill = e.target.closest?.(".seen-pill");
-      if (pill && !pill.contains(e.relatedTarget)) hideSeenReadersPopover();
-    });
-    document.addEventListener("focusin", (e) => {
-      const pill = e.target.closest?.(".seen-pill");
-      if (pill) showSeenReadersPopover(pill);
-    });
-    document.addEventListener("focusout", (e) => {
-      if (e.target.closest?.(".seen-pill")) hideSeenReadersPopover();
-    });
-    document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") hideSeenReadersPopover();
-    });
-    document.addEventListener("scroll", hideSeenReadersPopover, true);
   }
 
   async function init() {
     wireUI();
+    const rawEmoji = (window.OUTPOST_EMOJIS && Object.keys(window.OUTPOST_EMOJIS).length) ? window.OUTPOST_EMOJIS : EMOJI_CATALOG;
+    setTimeout(() => startSupportedEmojiCatalogBuild(rawEmoji), 1500);
     try {
       const backend = await waitForWails();
       wireEvents();
