@@ -111,6 +111,21 @@ func TestFetchMonthsMessagesOrdersBackfilledRows(t *testing.T) {
 	}
 }
 
+func TestLoginNeedsHistoryReloadUsesPreDialState(t *testing.T) {
+	if !loginNeedsHistoryReload(false, `C:\profiles\ALEX_TEST`, "alex_test", "alex_test") {
+		t.Fatal("logout clears messages; login must reload disk history even if a live message arrives during dial")
+	}
+	if loginNeedsHistoryReload(true, `C:\profiles\ALEX_TEST`, "alex_test", "alex_test") {
+		t.Fatal("reconnect with loaded messages should not reload disk history")
+	}
+	if !loginNeedsHistoryReload(true, `C:\profiles\ALEX_TEST`, "alex_test", "other_user") {
+		t.Fatal("account switch must reload disk history")
+	}
+	if !loginNeedsHistoryReload(true, "", "alex_test", "alex_test") {
+		t.Fatal("empty profile dir must reload disk history")
+	}
+}
+
 func TestInsertMessageChronologically(t *testing.T) {
 	msgs := []Message{
 		{MessageID: "new", Date: "2026-12-18", Time: "12:39:31", LogID: 1},
