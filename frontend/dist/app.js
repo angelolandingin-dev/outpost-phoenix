@@ -9491,7 +9491,13 @@
         }
         return;
       }
-      state.messages.push(msg);
+      const orderKey = (m) => `${m.date || ""} ${m.time || ""}`;
+      let insertAt = state.messages.length;
+      while (insertAt > 0 && orderKey(state.messages[insertAt - 1]) > orderKey(msg)) {
+        insertAt--;
+      }
+      const appendedAtEnd = insertAt === state.messages.length;
+      state.messages.splice(insertAt, 0, msg);
 
       const key = messageConvoKey(msg);
       const freshKey = `${msg.table}:${msg.logId}`;
@@ -9541,15 +9547,20 @@
       renderSidebar();
 
       if (state.activeConvo === key) {
-        const shouldScroll = atBottom || msg.isOutgoing;
-        state.pinBottom = shouldScroll;
-        appendMessageToTimeline(msg);
-        if (shouldScroll) {
-          scrollToBottom(false);
+        if (!appendedAtEnd) {
+          state.pinBottom = isNearBottom();
+          renderTimeline(false);
         } else {
-          state.pendingNewInView++;
-          $("jumpLabel").textContent = `${state.pendingNewInView} new message${state.pendingNewInView > 1 ? "s" : ""}`;
-          $("jumpBottomBtn").classList.remove("hidden");
+          const shouldScroll = atBottom || msg.isOutgoing;
+          state.pinBottom = shouldScroll;
+          appendMessageToTimeline(msg);
+          if (shouldScroll) {
+            scrollToBottom(false);
+          } else {
+            state.pendingNewInView++;
+            $("jumpLabel").textContent = `${state.pendingNewInView} new message${state.pendingNewInView > 1 ? "s" : ""}`;
+            $("jumpBottomBtn").classList.remove("hidden");
+          }
         }
       }
     });

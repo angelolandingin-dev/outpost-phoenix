@@ -3040,12 +3040,24 @@ func (c *XMPPClient) RequestBacklogSync(lastMsgID, lastUTC string, days int) err
 	if days <= 0 {
 		days = 3
 	}
-	attrs := fmt.Sprintf(`type='custom' from='%s' mt='15' mcnt='0' synclog='1' mday='%d' os='win' offline='1'`, xmlEscape(c.myJID), days)
-	if strings.TrimSpace(lastMsgID) != "" {
-		attrs += fmt.Sprintf(` mid='%s'`, xmlEscape(strings.TrimSpace(lastMsgID)))
-	}
-	if strings.TrimSpace(lastUTC) != "" {
-		attrs += fmt.Sprintf(` tdt='%s'`, xmlEscape(strings.TrimSpace(lastUTC)))
+	attrs := fmt.Sprintf(`type='custom' from='%s' mt='15' synclog='1'`, xmlEscape(c.myJID))
+	if c.saveLogOnServer {
+		// Match Output Messenger's server-log sync request: never include mcnt
+		// because the official server treats its presence as count-only.
+		if strings.TrimSpace(lastMsgID) != "" {
+			attrs += fmt.Sprintf(` mid='%s'`, xmlEscape(strings.TrimSpace(lastMsgID)))
+			if strings.TrimSpace(lastUTC) != "" {
+				attrs += fmt.Sprintf(` tdt='%s'`, xmlEscape(strings.TrimSpace(lastUTC)))
+			} else {
+				attrs += fmt.Sprintf(` mday='%d'`, days)
+			}
+		} else {
+			attrs += fmt.Sprintf(` mday='%d'`, days)
+		}
+		attrs += ` os='win'`
+	} else {
+		// Server-side chat log storage is off: fetch the offline queue only.
+		attrs += ` offline='1'`
 	}
 	return c.sendRaw(fmt.Sprintf(`<message %s/>`, attrs))
 }
