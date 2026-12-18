@@ -4287,9 +4287,8 @@
         return `<span class="seen-stack-av" style="color:${fg};background:${bg};">${avatarInner(name, false)}</span>`;
       })
       .join("");
-    const names = shown.map((n) => `<span class="seen-name">${esc(n.split(" ")[0])}</span>`).join(", ");
     const extra = readers.length > 3 ? ` <span class="seen-more">+${readers.length - 3}</span>` : "";
-    return `<span class="seen-stack" aria-hidden="true">${stack}</span><span class="seen-pill-label"><span class="seen-by-text">Seen by</span> ${names}${extra}</span>`;
+    return `<span class="seen-stack" aria-hidden="true">${stack}</span><span class="seen-pill-label">Seen${extra}</span>`;
   }
 
   function applySeenByPill(el, readers) {
@@ -5040,7 +5039,7 @@
             </span>
             <span class="recent-tab-name">${esc(c.title)}</span>
             ${unread > 0 ? `<span class="recent-tab-unread">${unread > 99 ? "99+" : unread}</span>` : ""}
-            <span class="recent-tab-close" data-rtab-close="${esc(c.key)}" title="Close tab">✕</span>
+            <span class="recent-tab-close" data-rtab-close="${esc(c.key)}" role="button" aria-label="Close tab">✕</span>
           </div>`;
       })
       .join("");
