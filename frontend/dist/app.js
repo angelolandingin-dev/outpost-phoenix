@@ -4268,6 +4268,102 @@
     </div>`;
   }
 
+  function seenReadersList(raw) {
+    return Array.from(
+      new Set(
+        String(raw || "")
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean)
+      )
+    );
+  }
+
+  function seenByPillHtml(readers) {
+    const shown = readers.slice(0, 3);
+    const stack = shown
+      .map((name) => {
+        const [fg, bg] = hashColor(name);
+        return `<span class="seen-stack-av" style="color:${fg};background:${bg};">${avatarInner(name, false)}</span>`;
+      })
+      .join("");
+    const names = shown.map((n) => `<span class="seen-name">${esc(n.split(" ")[0])}</span>`).join(", ");
+    const extra = readers.length > 3 ? ` <span class="seen-more">+${readers.length - 3}</span>` : "";
+    return `<span class="seen-stack" aria-hidden="true">${stack}</span><span class="seen-pill-label"><span class="seen-by-text">Seen by</span> ${names}${extra}</span>`;
+  }
+
+  function applySeenByPill(el, readers) {
+    el.className = "msg-status-sub seen seen-pill";
+    el.removeAttribute("title");
+    el.setAttribute("role", "button");
+    el.setAttribute("tabindex", "0");
+    el.setAttribute("aria-label", `Seen by ${readers.join(", ")}`);
+    el.dataset.seenReaders = JSON.stringify(readers);
+    el.innerHTML = seenByPillHtml(readers);
+  }
+
+  function clearSeenPillAttrs(el) {
+    el.removeAttribute("role");
+    el.removeAttribute("tabindex");
+    el.removeAttribute("aria-label");
+    delete el.dataset.seenReaders;
+  }
+
+  let seenReadersPopover = null;
+
+  function getSeenReadersPopover() {
+    if (seenReadersPopover && document.body.contains(seenReadersPopover)) return seenReadersPopover;
+    let el = $("seenReadersPopover");
+    if (!el) {
+      el = document.createElement("div");
+      el.id = "seenReadersPopover";
+      el.className = "seen-readers-popover hidden";
+      el.setAttribute("role", "tooltip");
+      document.body.appendChild(el);
+    }
+    seenReadersPopover = el;
+    return el;
+  }
+
+  function hideSeenReadersPopover() {
+    if (seenReadersPopover) seenReadersPopover.classList.add("hidden");
+  }
+
+  function showSeenReadersPopover(anchor) {
+    let readers = [];
+    try {
+      readers = JSON.parse(anchor.dataset.seenReaders || "[]");
+    } catch (_) {
+      return;
+    }
+    if (!Array.isArray(readers) || !readers.length) return;
+    const pop = getSeenReadersPopover();
+    pop.innerHTML =
+      `<div class="seen-pop-title">Seen by</div>` +
+      `<div class="seen-pop-list">` +
+      readers
+        .map((name) => {
+          const [fg, bg] = hashColor(name);
+          return `<div class="seen-pop-row"><span class="seen-pop-av" style="color:${fg};background:${bg};">${avatarInner(name, false)}</span><span class="seen-pop-name">${esc(name)}</span></div>`;
+        })
+        .join("") +
+      `</div>`;
+    pop.classList.remove("hidden");
+    pop.style.visibility = "hidden";
+    const rect = anchor.getBoundingClientRect();
+    const popRect = pop.getBoundingClientRect();
+    const w = popRect.width || 200;
+    const h = popRect.height || 120;
+    let top = rect.top - h - 8;
+    if (top < 8) top = rect.bottom + 8;
+    if (top + h > window.innerHeight - 8) top = Math.max(8, window.innerHeight - h - 8);
+    let left = rect.right - w;
+    left = Math.max(8, Math.min(left, window.innerWidth - w - 8));
+    pop.style.top = `${Math.round(top)}px`;
+    pop.style.left = `${Math.round(left)}px`;
+    pop.style.visibility = "";
+  }
+
   function renderMessageHTML(m, idx, prev, msgById, next = null) {
     const day = formatDayLabel(m.date);
     const prevDay = prev ? formatDayLabel(prev.date) : "";
@@ -4326,19 +4422,18 @@
         if (seenRaw || (m.isChatroom && m.readUsers)) {
           const timePart = seenRaw ? (seenRaw.includes(" ") ? seenRaw.split(" ").pop() : seenRaw) : "";
           const isMidnightPlaceholder = !timePart || /^00:00(:00)?$/.test(timePart.trim());
-          const readers = String(m.readUsers || "").split(",").map((s) => s.trim()).filter(Boolean);
-          const seenLabel = m.isChatroom && readers.length
-            ? `Seen by ${readers.slice(0, 3).map((n) => n.split(" ")[0]).join(", ")}${readers.length > 3 ? ` +${readers.length - 3}` : ""}`
-            : (isMidnightPlaceholder ? "Seen" : `Seen ${formatClock(timePart) || seenRaw}`);
-          let peerMiniAv = "";
-          if (!m.isChatroom && m.peerName) {
-            const [pfg, pbg] = hashColor(m.peerName);
-            peerMiniAv = `<span class="seen-mini-av" style="color:${pfg};background:${pbg};">${avatarInner(m.peerName, false)}</span>`;
+          const readers = seenReadersList(m.readUsers);
+          if (m.isChatroom && readers.length) {
+            statusSubHtml = `<div class="msg-status-sub seen seen-pill" role="button" tabindex="0" aria-label="Seen by ${esc(readers.join(", "))}" data-seen-readers="${esc(JSON.stringify(readers))}">${seenByPillHtml(readers)}</div>`;
           } else {
-            peerMiniAv = `<span class="st-pill-dot"></span>`;
+            const seenLabel = isMidnightPlaceholder ? "Seen" : `Seen ${formatClock(timePart) || seenRaw}`;
+            let peerMiniAv = `<span class="st-pill-dot"></span>`;
+            if (!m.isChatroom && m.peerName) {
+              const [pfg, pbg] = hashColor(m.peerName);
+              peerMiniAv = `<span class="seen-mini-av" style="color:${pfg};background:${pbg};">${avatarInner(m.peerName, false)}</span>`;
+            }
+            statusSubHtml = `<div class="msg-status-sub seen" title="${esc(`Seen ${seenRaw}`)}">${peerMiniAv}<span>${esc(seenLabel)}</span></div>`;
           }
-          const seenTip = m.isChatroom && readers.length ? `Seen by ${readers.join(", ")}` : `Seen ${seenRaw}`;
-          statusSubHtml = `<div class="msg-status-sub seen" title="${esc(seenTip)}">${peerMiniAv}<span>${esc(seenLabel)}</span></div>`;
         } else if (m.isDelivered) {
           statusSubHtml = `<div class="msg-status-sub delivered" title="Delivered to recipient"><span>✓✓ Delivered</span></div>`;
         } else if (m.isServerDelivered) {
@@ -9688,12 +9783,9 @@
       const sub = rowEl.querySelector(".msg-status-sub");
       if (sub) {
         const seenRaw = normalizeSeenDate(msg.seenDate) || normalizeSeenDate(msg.messageReadDate);
-        const readers = String(msg.readUsers || "").split(",").map((s) => s.trim()).filter(Boolean);
+        const readers = seenReadersList(msg.readUsers);
         if (msg.isChatroom && readers.length) {
-          const readLabel = `Seen by ${readers.slice(0, 3).map((n) => n.split(" ")[0]).join(", ")}${readers.length > 3 ? ` +${readers.length - 3}` : ""}`;
-          sub.className = "msg-status-sub seen";
-          sub.title = `Seen by ${readers.join(", ")}`;
-          sub.innerHTML = `<span class="st-pill-dot"></span><span>${esc(readLabel)}</span>`;
+          applySeenByPill(sub, readers);
         } else if (seenRaw) {
           const timePart = seenRaw.includes(" ") ? seenRaw.split(" ").pop() : seenRaw;
           const seenLabel = /^00:00(:00)?$/.test(timePart.trim()) ? "Seen" : `Seen ${formatClock(timePart) || seenRaw}`;
@@ -9703,14 +9795,17 @@
             peerMiniAv = `<span class="seen-mini-av" style="color:${pfg};background:${pbg};">${avatarInner(msg.peerName, false)}</span>`;
           }
           sub.className = "msg-status-sub seen";
+          clearSeenPillAttrs(sub);
           sub.title = `Seen ${seenRaw}`;
           sub.innerHTML = `${peerMiniAv}<span>${esc(seenLabel)}</span>`;
         } else if (msg.isDelivered) {
           sub.className = "msg-status-sub delivered";
+          clearSeenPillAttrs(sub);
           sub.title = "Delivered to recipient";
           sub.innerHTML = `<span>✓✓ Delivered</span>`;
         } else if (msg.isServerDelivered) {
           sub.className = "msg-status-sub";
+          clearSeenPillAttrs(sub);
           sub.title = "Sent to server";
           sub.innerHTML = `<span>✓ Sent</span>`;
         }
@@ -9799,6 +9894,26 @@
       $("updateProgressFill").style.width = pct + "%";
       $("updateProgressLabel").textContent = `Downloading update… ${pct}%`;
     });
+
+    document.addEventListener("mouseover", (e) => {
+      const pill = e.target.closest?.(".seen-pill");
+      if (pill) showSeenReadersPopover(pill);
+    });
+    document.addEventListener("mouseout", (e) => {
+      const pill = e.target.closest?.(".seen-pill");
+      if (pill && !pill.contains(e.relatedTarget)) hideSeenReadersPopover();
+    });
+    document.addEventListener("focusin", (e) => {
+      const pill = e.target.closest?.(".seen-pill");
+      if (pill) showSeenReadersPopover(pill);
+    });
+    document.addEventListener("focusout", (e) => {
+      if (e.target.closest?.(".seen-pill")) hideSeenReadersPopover();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") hideSeenReadersPopover();
+    });
+    document.addEventListener("scroll", hideSeenReadersPopover, true);
   }
 
   async function init() {
