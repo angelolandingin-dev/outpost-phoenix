@@ -1311,7 +1311,7 @@ button {
 
 .chat-header {
   height: 56px;
-  padding: 0 10px 0 18px;
+  padding: 0 14px 0 18px;
   border-bottom: 1px solid var(--border);
   display: flex;
   align-items: center;
@@ -5883,19 +5883,15 @@ html[data-theme="sakura"] .md-code-block {
 .recent-tabs-bar {
   position: relative;
   display: flex;
-  align-items: flex-end;
+  align-items: stretch;
   gap: 4px;
   height: 37px;
-  padding: 5px 8px 0 0;
+  padding: 0;
   background: var(--bg-rail);
   box-shadow: inset 0 -1px 0 var(--border);
   flex-shrink: 0;
   min-width: 0;
   --wails-draggable: drag;
-}
-
-.recent-tabs-bar.hidden {
-  display: none;
 }
 
 .recent-tabs-scroll {
@@ -5906,11 +5902,11 @@ html[data-theme="sakura"] .md-code-block {
   gap: 0;
   flex: 1;
   min-width: 0;
-  height: 32px;
+  height: 37px;
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none;
-  padding: 0 8px;
+  padding: 5px 8px 0;
 }
 
 .recent-tabs-scroll::-webkit-scrollbar {
@@ -6114,7 +6110,7 @@ html[data-theme="sakura"] .md-code-block {
 
 .recent-tabs-clear {
   align-self: center;
-  margin-bottom: 1px;
+  margin-right: 4px;
   font-size: 11px;
   font-weight: 560;
   color: var(--text-3);
@@ -6126,8 +6122,33 @@ html[data-theme="sakura"] .md-code-block {
 }
 
 .recent-tabs-clear:hover {
-  background: var(--bg-hover);
+  background: color-mix(in srgb, var(--text-1) 8%, transparent);
   color: var(--text-1);
+}
+
+.recent-tabs-bar .win-controls {
+  margin-left: 0;
+  padding-left: 0;
+  border-left: none;
+  gap: 0;
+  height: 100%;
+  flex-shrink: 0;
+  --wails-draggable: no-drag;
+}
+
+.recent-tabs-bar .win-btn {
+  width: 44px;
+  height: 100%;
+  border-radius: 0;
+}
+
+.recent-tabs-bar .win-btn:hover {
+  background: color-mix(in srgb, var(--text-1) 8%, transparent);
+}
+
+.recent-tabs-bar .win-btn.close:hover {
+  background: #e81123;
+  color: #fff;
 }
 
 /* ================= UNIFIED CONTEXT MENU ================= */
