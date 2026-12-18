@@ -12,7 +12,140 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-var omLogWriteMu sync.Mutex
+const sqlitePragmaDSN = "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
+
+func sqliteDSN(dbPath string) string {
+	return dbPath + sqlitePragmaDSN
+}
+
+func openSQLiteDirect(dbPath string) (*sql.DB, error) {
+	db, err := sql.Open("sqlite", sqliteDSN(dbPath))
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	return db, nil
+}
+
+var (
+	omDBWriteMu  sync.Mutex
+	omLogWriteMu sync.Mutex
+	seenDBMu     sync.Mutex
+
+	poolProfileMu     sync.RWMutex
+	activePoolProfile string
+
+	omDBConn      *sql.DB
+	omDBConnPath  string
+	omDBInited    = make(map[string]bool)
+
+	omLogConn      *sql.DB
+	omLogConnPath  string
+	omLogColsCache = make(map[string]map[string]bool)
+
+	seenDBConn     *sql.DB
+	seenDBConnPath string
+	seenDBInited   = make(map[string]bool)
+)
+
+func isPooledDBPath(dbPath string) bool {
+	poolProfileMu.RLock()
+	prof := activePoolProfile
+	poolProfileMu.RUnlock()
+	if prof == "" {
+		return false
+	}
+	return isWithinDir(prof, dbPath)
+}
+
+func enableSQLitePool(profileDir string) {
+	clean := ""
+	if strings.TrimSpace(profileDir) != "" {
+		clean = filepath.Clean(strings.TrimSpace(profileDir))
+	}
+	poolProfileMu.Lock()
+	prev := activePoolProfile
+	activePoolProfile = clean
+	poolProfileMu.Unlock()
+	if prev != "" && !strings.EqualFold(prev, clean) {
+		closePooledSQLiteConns()
+	}
+}
+
+func closeSQLitePool() {
+	poolProfileMu.Lock()
+	activePoolProfile = ""
+	poolProfileMu.Unlock()
+	closePooledSQLiteConns()
+}
+
+func closePooledSQLiteConns() {
+	omDBWriteMu.Lock()
+	if omDBConn != nil {
+		_ = omDBConn.Close()
+		omDBConn = nil
+		omDBConnPath = ""
+	}
+	omDBWriteMu.Unlock()
+
+	omLogWriteMu.Lock()
+	if omLogConn != nil {
+		_ = omLogConn.Close()
+		omLogConn = nil
+		omLogConnPath = ""
+	}
+	omLogWriteMu.Unlock()
+
+	seenDBMu.Lock()
+	if seenDBConn != nil {
+		_ = seenDBConn.Close()
+		seenDBConn = nil
+		seenDBConnPath = ""
+	}
+	seenDBMu.Unlock()
+}
+
+// withOMDB runs fn against <profileDir>/OM.db3 under omDBWriteMu, reusing the
+// persistent handle when profileDir is the active pooled profile.
+func withOMDB(profileDir string, fn func(*sql.DB) error) error {
+	if strings.TrimSpace(profileDir) == "" {
+		return os.ErrNotExist
+	}
+	dbPath := filepath.Clean(filepath.Join(profileDir, "OM.db3"))
+	omDBWriteMu.Lock()
+	defer omDBWriteMu.Unlock()
+
+	if isPooledDBPath(dbPath) {
+		if omDBConn != nil && strings.EqualFold(omDBConnPath, dbPath) {
+			return fn(omDBConn)
+		}
+		if _, err := os.Stat(dbPath); err != nil {
+			return err
+		}
+		if omDBConn != nil {
+			_ = omDBConn.Close()
+			omDBConn = nil
+			omDBConnPath = ""
+		}
+		db, err := openSQLiteDirect(dbPath)
+		if err != nil {
+			return err
+		}
+		omDBConn = db
+		omDBConnPath = dbPath
+		return fn(db)
+	}
+
+	if _, err := os.Stat(dbPath); err != nil {
+		return err
+	}
+	db, err := openSQLiteDirect(dbPath)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	return fn(db)
+}
 
 // cleanupLegacyLocalDB removes deprecated history.db cache files from Phoenix's own config dir.
 func cleanupLegacyLocalDB() {
@@ -120,10 +253,19 @@ func ensureOMDBInitialized(root string) {
 	if strings.TrimSpace(root) == "" {
 		return
 	}
-	omPath := filepath.Join(root, "OM.db3")
-	if db, err := sql.Open("sqlite", omPath+"?_pragma=busy_timeout(3000)"); err == nil {
-		db.SetMaxOpenConns(1)
-		_ = ensureOMDBTables(db)
+	omPath := filepath.Clean(filepath.Join(root, "OM.db3"))
+	omDBWriteMu.Lock()
+	defer omDBWriteMu.Unlock()
+	if omDBInited[omPath] {
+		if _, err := os.Stat(omPath); err == nil {
+			return
+		}
+		delete(omDBInited, omPath)
+	}
+	if db, err := openSQLiteDirect(omPath); err == nil {
+		if ensureOMDBTables(db) == nil {
+			omDBInited[omPath] = true
+		}
 		_ = db.Close()
 	}
 }
@@ -156,11 +298,13 @@ func ensureOMProfileDir(preferred, username string) string {
 	}
 	_ = os.MkdirAll(filepath.Join(root, "Received Files"), 0o755)
 
-	logPath := filepath.Join(logDir, "OMLog.db3")
-	if db, err := sql.Open("sqlite", logPath+"?_pragma=busy_timeout(3000)"); err == nil {
-		db.SetMaxOpenConns(1)
-		_ = ensureOMLogMonthTable(db, "M"+time.Now().Format("200601"))
-		_ = db.Close()
+	logPath := filepath.Clean(filepath.Join(logDir, "OMLog.db3"))
+	curTable := "M" + time.Now().Format("200601")
+	if _, err := os.Stat(logPath); err != nil {
+		if db, err := openSQLiteDirect(logPath); err == nil {
+			_ = ensureOMLogMonthTable(db, curTable)
+			_ = db.Close()
+		}
 	}
 	ensureOMDBInitialized(root)
 	return root
@@ -216,44 +360,93 @@ func ensureOMLogMonthTable(db *sql.DB, table string) error {
 	return err
 }
 
-func openOMLogWritable(profileDir, username, table string) (*sql.DB, map[string]bool, string, error) {
-	prof := ensureOMProfileDir(profileDir, username)
-	if prof == "" {
-		return nil, nil, "", fmt.Errorf("profile dir unavailable")
-	}
+// withOMLogWritable runs fn against OMLog.db3 while caller holds omLogWriteMu.
+// Reuses the persistent handle when pooled and caches DDL/column metadata per
+// (logPath, table) so normal writes do not re-run CREATE TABLE / PRAGMA table_info.
+func withOMLogWritable(profileDir, username, table string, fn func(*sql.DB, map[string]bool, string)) {
 	if !isValidMonthTable(table) {
 		table = "M" + time.Now().Format("200601")
 	}
-	logPath := filepath.Join(prof, "Log", "OMLog.db3")
-	db, err := sql.Open("sqlite", logPath+"?_pragma=busy_timeout(3000)")
-	if err != nil {
-		return nil, nil, "", err
-	}
-	db.SetMaxOpenConns(1)
-	if err := ensureOMLogMonthTable(db, table); err != nil {
-		_ = db.Close()
-		return nil, nil, "", err
-	}
-	rows, err := db.Query(fmt.Sprintf(`PRAGMA table_info("%s")`, table))
-	if err != nil {
-		_ = db.Close()
-		return nil, nil, "", err
-	}
-	avail := make(map[string]bool)
-	for rows.Next() {
-		var cid, notnull, pk int
-		var name, ctype string
-		var dflt sql.NullString
-		if rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk) == nil {
-			avail[strings.ToLower(name)] = true
+	prof := strings.TrimSpace(profileDir)
+	var logPath string
+	if prof != "" {
+		logPath = filepath.Clean(filepath.Join(prof, "Log", "OMLog.db3"))
+		if _, err := os.Stat(logPath); err != nil {
+			// Clear stale cache entries if the DB file was deleted/recreated.
+			prefix := logPath + "|"
+			for k := range omLogColsCache {
+				if strings.HasPrefix(k, prefix) {
+					delete(omLogColsCache, k)
+				}
+			}
+			prof = ensureOMProfileDir(prof, username)
+			if prof == "" {
+				return
+			}
+			logPath = filepath.Clean(filepath.Join(prof, "Log", "OMLog.db3"))
 		}
+	} else {
+		prof = ensureOMProfileDir(profileDir, username)
+		if prof == "" {
+			return
+		}
+		logPath = filepath.Clean(filepath.Join(prof, "Log", "OMLog.db3"))
 	}
-	rows.Close()
-	if len(avail) == 0 {
-		_ = db.Close()
-		return nil, nil, "", fmt.Errorf("no columns in %s", table)
+
+	var db *sql.DB
+	pooled := isPooledDBPath(logPath)
+	if pooled {
+		if omLogConn != nil && strings.EqualFold(omLogConnPath, logPath) {
+			db = omLogConn
+		} else {
+			if omLogConn != nil {
+				_ = omLogConn.Close()
+				omLogConn = nil
+				omLogConnPath = ""
+			}
+			var err error
+			db, err = openSQLiteDirect(logPath)
+			if err != nil {
+				return
+			}
+			omLogConn = db
+			omLogConnPath = logPath
+		}
+	} else {
+		var err error
+		db, err = openSQLiteDirect(logPath)
+		if err != nil {
+			return
+		}
+		defer db.Close()
 	}
-	return db, avail, table, nil
+
+	cacheKey := logPath + "|" + table
+	avail, ok := omLogColsCache[cacheKey]
+	if !ok {
+		if err := ensureOMLogMonthTable(db, table); err != nil {
+			return
+		}
+		rows, err := db.Query(fmt.Sprintf(`PRAGMA table_info("%s")`, table))
+		if err != nil {
+			return
+		}
+		avail = make(map[string]bool)
+		for rows.Next() {
+			var cid, notnull, pk int
+			var name, ctype string
+			var dflt sql.NullString
+			if rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk) == nil {
+				avail[strings.ToLower(name)] = true
+			}
+		}
+		rows.Close()
+		if len(avail) == 0 {
+			return
+		}
+		omLogColsCache[cacheKey] = avail
+	}
+	fn(db, avail, table)
 }
 
 func boolToInt(b bool) int {
@@ -267,172 +460,168 @@ func upsertOMLogMessage(profileDir, username string, msg Message) {
 	omLogWriteMu.Lock()
 	defer omLogWriteMu.Unlock()
 
-	db, avail, table, err := openOMLogWritable(profileDir, username, msg.Table)
-	if err != nil {
-		return
-	}
-	defer db.Close()
+	withOMLogWritable(profileDir, username, msg.Table, func(db *sql.DB, avail map[string]bool, table string) {
+		msgID := strings.TrimSpace(msg.MessageID)
+		seen := cleanSeenDate(msg.SeenDate)
+		readDate := cleanSeenDate(msg.MessageReadDate)
+		if readDate == "" && seen != "" {
+			readDate = seen
+		}
 
-	msgID := strings.TrimSpace(msg.MessageID)
-	seen := cleanSeenDate(msg.SeenDate)
-	readDate := cleanSeenDate(msg.MessageReadDate)
-	if readDate == "" && seen != "" {
-		readDate = seen
-	}
+		if msgID != "" && avail["message_id"] {
+			var exists int
+			if err := db.QueryRow(fmt.Sprintf(`SELECT 1 FROM "%s" WHERE message_id = ? LIMIT 1`, table), msgID).Scan(&exists); err == nil {
+				var sets []string
+				var vals []any
+				if avail["is_delivered"] && msg.IsDelivered {
+					sets = append(sets, `"is_delivered" = 1`)
+				}
+				if avail["is_server_delivered"] && msg.IsServerDelivered {
+					sets = append(sets, `"is_server_delivered" = 1`)
+				}
+				if avail["seen_date"] && seen != "" {
+					sets = append(sets, `"seen_date" = ?`)
+					vals = append(vals, seen)
+				}
+				if avail["message_read_date"] && readDate != "" {
+					sets = append(sets, `"message_read_date" = ?`)
+					vals = append(vals, readDate)
+				}
+				if avail["is_unread"] && !msg.IsUnread {
+					sets = append(sets, `"is_unread" = 0`)
+				}
+				if avail["reacted_users"] && msg.ReactedUsers != "" {
+					sets = append(sets, `"reacted_users" = ?`)
+					vals = append(vals, msg.ReactedUsers)
+				}
+				if avail["is_acknowledgement"] && msg.IsAcknowledgement {
+					sets = append(sets, `"is_acknowledgement" = 1`)
+				}
+				if avail["is_acknowledged"] && msg.IsAcknowledged {
+					sets = append(sets, `"is_acknowledged" = 1`)
+				}
+				if avail["acknowledged_users"] && msg.AcknowledgedUsers != "" {
+					sets = append(sets, `"acknowledged_users" = ?`)
+					vals = append(vals, msg.AcknowledgedUsers)
+				}
+				if avail["file_path"] && msg.FilePath != "" {
+					sets = append(sets, `"file_path" = ?`)
+					vals = append(vals, msg.FilePath)
+				}
+				if avail["file_size"] && msg.FileSize != "" {
+					sets = append(sets, `"file_size" = ?`)
+					vals = append(vals, msg.FileSize)
+				}
+				if avail["file_mode"] && msg.FileMode != "" {
+					sets = append(sets, `"file_mode" = ?`)
+					vals = append(vals, msg.FileMode)
+				}
+				if avail["file_description"] && msg.FileDescription != "" {
+					sets = append(sets, `"file_description" = ?`)
+					vals = append(vals, msg.FileDescription)
+				}
+				if len(sets) > 0 {
+					vals = append(vals, msgID)
+					_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET %s WHERE message_id = ?`, table, strings.Join(sets, ", ")), vals...)
+				}
+				return
+			}
+		}
 
-	if msgID != "" && avail["message_id"] {
-		var exists int
-		if err := db.QueryRow(fmt.Sprintf(`SELECT 1 FROM "%s" WHERE message_id = ? LIMIT 1`, table), msgID).Scan(&exists); err == nil {
-			var sets []string
-			var vals []any
-			if avail["is_delivered"] && msg.IsDelivered {
-				sets = append(sets, `"is_delivered" = 1`)
+		fileMode := strings.TrimSpace(msg.FileMode)
+		if msg.IsFile && fileMode == "" {
+			if msg.Type == "S" || msg.IsOutgoing {
+				fileMode = "file sent"
+			} else {
+				fileMode = "file received"
 			}
-			if avail["is_server_delivered"] && msg.IsServerDelivered {
-				sets = append(sets, `"is_server_delivered" = 1`)
+		}
+		msgText := msg.Message
+		if msg.IsFile && msgText == "" {
+			msgText = msg.FileName
+		}
+		// Output Messenger writes '1900-01-01 00:00:00' for unknown read/seen dates
+		// (UserLog defaults) and its recents query dereferences MessageReadDate
+		// with .Value; NULL or '' there empties the whole Recent tab.
+		const unknownDate = "1900-01-01 00:00:00"
+		seenVal := any(unknownDate)
+		if seen != "" {
+			seenVal = seen
+		}
+		readDateVal := any(unknownDate)
+		if readDate != "" {
+			readDateVal = readDate
+		}
+		candidates := []struct {
+			col string
+			val any
+		}{
+			{"created_date", msg.Date},
+			{"created_time", msg.Time},
+			{"user_id", msg.UserID},
+			{"type", msg.Type},
+			{"from_name", msg.From},
+			{"msg_format", ""},
+			{"to_name", msg.To},
+			{"message_id", msgID},
+			{"is_edit", boolToInt(msg.IsEdit)},
+			{"reply_message_id", msg.ReplyMessageID},
+			{"message", msgText},
+			{"readusers", msg.ReadUsers},
+			{"is_unread", boolToInt(msg.IsUnread)},
+			{"is_announcement", boolToInt(msg.IsAnnouncement)},
+			{"filesattached", msg.FilesAttached},
+			{"is_file", boolToInt(msg.IsFile)},
+			{"file_name", msg.FileName},
+			{"file_path", msg.FilePath},
+			{"files_attached_path", msg.FilesAttachedPath},
+			{"file_size", msg.FileSize},
+			{"file_mode", fileMode},
+			{"is_groupchat", boolToInt(msg.IsGroupchat || msg.IsChatroom)},
+			{"is_mail", boolToInt(msg.IsMail)},
+			{"subject", msg.Subject},
+			{"ccname", msg.CCName},
+			{"groupchat_key", msg.GroupChatKey},
+			{"is_chatroom", boolToInt(msg.IsChatroom)},
+			{"is_api_notify", 0},
+			{"api_color", ""},
+			{"api_title", ""},
+			{"is_delivered", boolToInt(msg.IsDelivered)},
+			{"is_server_delivered", boolToInt(msg.IsServerDelivered)},
+			{"is_groupchat_subject", 0},
+			{"is_rightside_notify", 0},
+			{"seen_date", seenVal},
+			{"message_read_date", readDateVal},
+			{"is_voicecall", boolToInt(msg.IsVoiceCall)},
+			{"is_plugin_file", 0},
+			{"is_peer", 0},
+			{"is_acknowledgement", boolToInt(msg.IsAcknowledgement)},
+			{"is_acknowledged", boolToInt(msg.IsAcknowledged)},
+			{"acknowledged_users", msg.AcknowledgedUsers},
+			{"file_description", msg.FileDescription},
+			{"img_width", msg.ImgWidth},
+			{"img_height", msg.ImgHeight},
+			{"is_html", boolToInt(msg.IsHTML)},
+			{"remoteserver_id", msg.RemoteServerID},
+			{"reacted_users", msg.ReactedUsers},
+			{"is_multiple_ans", boolToInt(msg.IsMultipleAns)},
+			{"voted_users", msg.VotedUsers},
+			{"priority", msg.Priority},
+		}
+		var cols, phs []string
+		var vals []any
+		for _, c := range candidates {
+			if avail[c.col] {
+				cols = append(cols, `"`+c.col+`"`)
+				phs = append(phs, "?")
+				vals = append(vals, c.val)
 			}
-			if avail["seen_date"] && seen != "" {
-				sets = append(sets, `"seen_date" = ?`)
-				vals = append(vals, seen)
-			}
-			if avail["message_read_date"] && readDate != "" {
-				sets = append(sets, `"message_read_date" = ?`)
-				vals = append(vals, readDate)
-			}
-			if avail["is_unread"] && !msg.IsUnread {
-				sets = append(sets, `"is_unread" = 0`)
-			}
-			if avail["reacted_users"] && msg.ReactedUsers != "" {
-				sets = append(sets, `"reacted_users" = ?`)
-				vals = append(vals, msg.ReactedUsers)
-			}
-			if avail["is_acknowledgement"] && msg.IsAcknowledgement {
-				sets = append(sets, `"is_acknowledgement" = 1`)
-			}
-			if avail["is_acknowledged"] && msg.IsAcknowledged {
-				sets = append(sets, `"is_acknowledged" = 1`)
-			}
-			if avail["acknowledged_users"] && msg.AcknowledgedUsers != "" {
-				sets = append(sets, `"acknowledged_users" = ?`)
-				vals = append(vals, msg.AcknowledgedUsers)
-			}
-			if avail["file_path"] && msg.FilePath != "" {
-				sets = append(sets, `"file_path" = ?`)
-				vals = append(vals, msg.FilePath)
-			}
-			if avail["file_size"] && msg.FileSize != "" {
-				sets = append(sets, `"file_size" = ?`)
-				vals = append(vals, msg.FileSize)
-			}
-			if avail["file_mode"] && msg.FileMode != "" {
-				sets = append(sets, `"file_mode" = ?`)
-				vals = append(vals, msg.FileMode)
-			}
-			if avail["file_description"] && msg.FileDescription != "" {
-				sets = append(sets, `"file_description" = ?`)
-				vals = append(vals, msg.FileDescription)
-			}
-			if len(sets) > 0 {
-				vals = append(vals, msgID)
-				_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET %s WHERE message_id = ?`, table, strings.Join(sets, ", ")), vals...)
-			}
+		}
+		if len(cols) == 0 {
 			return
 		}
-	}
-
-	fileMode := strings.TrimSpace(msg.FileMode)
-	if msg.IsFile && fileMode == "" {
-		if msg.Type == "S" || msg.IsOutgoing {
-			fileMode = "file sent"
-		} else {
-			fileMode = "file received"
-		}
-	}
-	msgText := msg.Message
-	if msg.IsFile && msgText == "" {
-		msgText = msg.FileName
-	}
-	// Output Messenger writes '1900-01-01 00:00:00' for unknown read/seen dates
-	// (UserLog defaults) and its recents query dereferences MessageReadDate
-	// with .Value; NULL or '' there empties the whole Recent tab.
-	const unknownDate = "1900-01-01 00:00:00"
-	seenVal := any(unknownDate)
-	if seen != "" {
-		seenVal = seen
-	}
-	readDateVal := any(unknownDate)
-	if readDate != "" {
-		readDateVal = readDate
-	}
-	candidates := []struct {
-		col string
-		val any
-	}{
-		{"created_date", msg.Date},
-		{"created_time", msg.Time},
-		{"user_id", msg.UserID},
-		{"type", msg.Type},
-		{"from_name", msg.From},
-		{"msg_format", ""},
-		{"to_name", msg.To},
-		{"message_id", msgID},
-		{"is_edit", boolToInt(msg.IsEdit)},
-		{"reply_message_id", msg.ReplyMessageID},
-		{"message", msgText},
-		{"readusers", msg.ReadUsers},
-		{"is_unread", boolToInt(msg.IsUnread)},
-		{"is_announcement", boolToInt(msg.IsAnnouncement)},
-		{"filesattached", msg.FilesAttached},
-		{"is_file", boolToInt(msg.IsFile)},
-		{"file_name", msg.FileName},
-		{"file_path", msg.FilePath},
-		{"files_attached_path", msg.FilesAttachedPath},
-		{"file_size", msg.FileSize},
-		{"file_mode", fileMode},
-		{"is_groupchat", boolToInt(msg.IsGroupchat || msg.IsChatroom)},
-		{"is_mail", boolToInt(msg.IsMail)},
-		{"subject", msg.Subject},
-		{"ccname", msg.CCName},
-		{"groupchat_key", msg.GroupChatKey},
-		{"is_chatroom", boolToInt(msg.IsChatroom)},
-		{"is_api_notify", 0},
-		{"api_color", ""},
-		{"api_title", ""},
-		{"is_delivered", boolToInt(msg.IsDelivered)},
-		{"is_server_delivered", boolToInt(msg.IsServerDelivered)},
-		{"is_groupchat_subject", 0},
-		{"is_rightside_notify", 0},
-		{"seen_date", seenVal},
-		{"message_read_date", readDateVal},
-		{"is_voicecall", boolToInt(msg.IsVoiceCall)},
-		{"is_plugin_file", 0},
-		{"is_peer", 0},
-		{"is_acknowledgement", boolToInt(msg.IsAcknowledgement)},
-		{"is_acknowledged", boolToInt(msg.IsAcknowledged)},
-		{"acknowledged_users", msg.AcknowledgedUsers},
-		{"file_description", msg.FileDescription},
-		{"img_width", msg.ImgWidth},
-		{"img_height", msg.ImgHeight},
-		{"is_html", boolToInt(msg.IsHTML)},
-		{"remoteserver_id", msg.RemoteServerID},
-		{"reacted_users", msg.ReactedUsers},
-		{"is_multiple_ans", boolToInt(msg.IsMultipleAns)},
-		{"voted_users", msg.VotedUsers},
-		{"priority", msg.Priority},
-	}
-	var cols, phs []string
-	var vals []any
-	for _, c := range candidates {
-		if avail[c.col] {
-			cols = append(cols, `"`+c.col+`"`)
-			phs = append(phs, "?")
-			vals = append(vals, c.val)
-		}
-	}
-	if len(cols) == 0 {
-		return
-	}
-	_, _ = db.Exec(fmt.Sprintf(`INSERT INTO "%s" (%s) VALUES (%s)`, table, strings.Join(cols, ","), strings.Join(phs, ",")), vals...)
+		_, _ = db.Exec(fmt.Sprintf(`INSERT INTO "%s" (%s) VALUES (%s)`, table, strings.Join(cols, ","), strings.Join(phs, ",")), vals...)
+	})
 }
 
 func saveOMLogStarred(profileDir, username string, msg Message) {
@@ -442,30 +631,27 @@ func saveOMLogStarred(profileDir, username string, msg Message) {
 	}
 	omLogWriteMu.Lock()
 	defer omLogWriteMu.Unlock()
-	db, _, _, err := openOMLogWritable(profileDir, username, "")
-	if err != nil {
-		return
-	}
-	defer db.Close()
-	var exists int
-	groupKey := strings.TrimSpace(msg.GroupChatKey)
-	if !msg.IsChatroom && !msg.IsGroupchat {
-		groupKey = ""
-	} else if groupKey == "" {
-		groupKey = msg.ChatKey
-	}
-	if err := db.QueryRow(`SELECT 1 FROM om_starred_messages WHERE message_id = ? COLLATE NOCASE AND user_id = ? AND groupchat_key = ? LIMIT 1`, msgID, msg.UserID, groupKey).Scan(&exists); err == nil {
-		_, _ = db.Exec(`UPDATE om_starred_messages SET updated_time = ? WHERE message_id = ? COLLATE NOCASE AND user_id = ? AND groupchat_key = ?`, time.Now().Format("2006-01-02 15:04:05"), msgID, msg.UserID, groupKey)
-		return
-	}
-	typ := msg.Type
-	if len(typ) > 1 {
-		typ = typ[:1]
-	}
-	now := time.Now().Format("2006-01-02 15:04:05")
-	_, _ = db.Exec(`INSERT INTO om_starred_messages (created_time, user_id, type, message_id, message, is_file, file_name, file_path, is_groupchat, is_chatroom, groupchat_key, updated_time, from_name, is_offline) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
-		msg.Date+" "+msg.Time, msg.UserID, typ, msgID, msg.Message, boolToInt(msg.IsFile), msg.FileName, msg.FilePath,
-		boolToInt(msg.IsGroupchat || msg.IsChatroom), boolToInt(msg.IsChatroom), groupKey, now, msg.From)
+	withOMLogWritable(profileDir, username, "", func(db *sql.DB, _ map[string]bool, _ string) {
+		var exists int
+		groupKey := strings.TrimSpace(msg.GroupChatKey)
+		if !msg.IsChatroom && !msg.IsGroupchat {
+			groupKey = ""
+		} else if groupKey == "" {
+			groupKey = msg.ChatKey
+		}
+		if err := db.QueryRow(`SELECT 1 FROM om_starred_messages WHERE message_id = ? COLLATE NOCASE AND user_id = ? AND groupchat_key = ? LIMIT 1`, msgID, msg.UserID, groupKey).Scan(&exists); err == nil {
+			_, _ = db.Exec(`UPDATE om_starred_messages SET updated_time = ? WHERE message_id = ? COLLATE NOCASE AND user_id = ? AND groupchat_key = ?`, time.Now().Format("2006-01-02 15:04:05"), msgID, msg.UserID, groupKey)
+			return
+		}
+		typ := msg.Type
+		if len(typ) > 1 {
+			typ = typ[:1]
+		}
+		now := time.Now().Format("2006-01-02 15:04:05")
+		_, _ = db.Exec(`INSERT INTO om_starred_messages (created_time, user_id, type, message_id, message, is_file, file_name, file_path, is_groupchat, is_chatroom, groupchat_key, updated_time, from_name, is_offline) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+			msg.Date+" "+msg.Time, msg.UserID, typ, msgID, msg.Message, boolToInt(msg.IsFile), msg.FileName, msg.FilePath,
+			boolToInt(msg.IsGroupchat || msg.IsChatroom), boolToInt(msg.IsChatroom), groupKey, now, msg.From)
+	})
 }
 
 func deleteOMLogStarred(profileDir, username, msgID string) {
@@ -475,12 +661,9 @@ func deleteOMLogStarred(profileDir, username, msgID string) {
 	}
 	omLogWriteMu.Lock()
 	defer omLogWriteMu.Unlock()
-	db, _, _, err := openOMLogWritable(profileDir, username, "")
-	if err != nil {
-		return
-	}
-	defer db.Close()
-	_, _ = db.Exec(`DELETE FROM om_starred_messages WHERE message_id = ? COLLATE NOCASE`, msgID)
+	withOMLogWritable(profileDir, username, "", func(db *sql.DB, _ map[string]bool, _ string) {
+		_, _ = db.Exec(`DELETE FROM om_starred_messages WHERE message_id = ? COLLATE NOCASE`, msgID)
+	})
 }
 
 func updateOMLogReceipt(profileDir, username, table, msgID string, delivered, serverDelivered bool, seenDate, readUsers string) {
@@ -491,44 +674,41 @@ func updateOMLogReceipt(profileDir, username, table, msgID string, delivered, se
 	omLogWriteMu.Lock()
 	defer omLogWriteMu.Unlock()
 
-	db, avail, tbl, err := openOMLogWritable(profileDir, username, table)
-	if err != nil {
-		return
-	}
-	defer db.Close()
-	if !avail["message_id"] {
-		return
-	}
-	var sets []string
-	var vals []any
-	if delivered && avail["is_delivered"] {
-		sets = append(sets, `"is_delivered" = 1`)
-	}
-	if serverDelivered && avail["is_server_delivered"] {
-		sets = append(sets, `"is_server_delivered" = 1`)
-	}
-	seen := cleanSeenDate(seenDate)
-	if seen != "" {
-		if avail["seen_date"] {
-			sets = append(sets, `"seen_date" = ?`)
-			vals = append(vals, seen)
+	withOMLogWritable(profileDir, username, table, func(db *sql.DB, avail map[string]bool, tbl string) {
+		if !avail["message_id"] {
+			return
 		}
-		if avail["message_read_date"] {
-			sets = append(sets, `"message_read_date" = ?`)
-			vals = append(vals, seen)
+		var sets []string
+		var vals []any
+		if delivered && avail["is_delivered"] {
+			sets = append(sets, `"is_delivered" = 1`)
 		}
-	}
-	// Seen-by list: Output Messenger leaves this column empty and never reads it,
-	// so it is ours to keep; it survives a restart of Outpost's own room view.
-	if ru := strings.TrimSpace(readUsers); ru != "" && avail["readusers"] {
-		sets = append(sets, `"readusers" = ?`)
-		vals = append(vals, ru)
-	}
-	if len(sets) == 0 {
-		return
-	}
-	vals = append(vals, msgID)
-	_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET %s WHERE message_id = ?`, tbl, strings.Join(sets, ", ")), vals...)
+		if serverDelivered && avail["is_server_delivered"] {
+			sets = append(sets, `"is_server_delivered" = 1`)
+		}
+		seen := cleanSeenDate(seenDate)
+		if seen != "" {
+			if avail["seen_date"] {
+				sets = append(sets, `"seen_date" = ?`)
+				vals = append(vals, seen)
+			}
+			if avail["message_read_date"] {
+				sets = append(sets, `"message_read_date" = ?`)
+				vals = append(vals, seen)
+			}
+		}
+		// Seen-by list: Output Messenger leaves this column empty and never reads it,
+		// so it is ours to keep; it survives a restart of Outpost's own room view.
+		if ru := strings.TrimSpace(readUsers); ru != "" && avail["readusers"] {
+			sets = append(sets, `"readusers" = ?`)
+			vals = append(vals, ru)
+		}
+		if len(sets) == 0 {
+			return
+		}
+		vals = append(vals, msgID)
+		_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET %s WHERE message_id = ?`, tbl, strings.Join(sets, ", ")), vals...)
+	})
 }
 
 // repairOMLogCompatibility fixes rows previously inserted by older Outpost versions that left
@@ -560,130 +740,127 @@ func repairOMLogCompatibility(profileDir, username string, usersByName map[strin
 		"voted_users",
 	}
 	for _, tbl := range tables {
-		db, avail, _, err := openOMLogWritable(profileDir, username, tbl)
-		if err != nil {
-			continue
-		}
-		var sets []string
-		for _, c := range zeroCols {
-			if avail[c] {
-				sets = append(sets, fmt.Sprintf(`"%s" = COALESCE("%s", 0)`, c, c))
-			}
-		}
-		for _, c := range emptyCols {
-			if avail[c] {
-				sets = append(sets, fmt.Sprintf(`"%s" = COALESCE("%s", '')`, c, c))
-			}
-		}
-		if len(sets) > 0 {
-			_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET %s WHERE is_mail IS NULL OR is_announcement IS NULL OR is_api_notify IS NULL OR is_html IS NULL OR is_edit IS NULL`, tbl, strings.Join(sets, ", ")))
-		}
-		// Output Messenger writes '1900-01-01 00:00:00' for unknown read/seen
-		// dates and dereferences message_read_date with .Value in its recents
-		// query; NULL or '' there empties the whole Recent tab. updated_date
-		// stays NULL on official writes, so only blank strings convert.
-		for _, c := range []string{"message_read_date", "seen_date"} {
-			if avail[c] {
-				_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET "%s" = '1900-01-01 00:00:00' WHERE "%s" IS NULL OR TRIM(CAST("%s" AS TEXT)) = ''`, tbl, c, c, c))
-			}
-		}
-		if avail["updated_date"] {
-			_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET "updated_date" = NULL WHERE CAST("updated_date" AS TEXT) != '' AND TRIM(CAST("updated_date" AS TEXT)) = ''`, tbl))
-		}
-		// Backfill user_id for rows left at 0/NULL. DM rows key off the peer
-		// name; chatroom rows key off the actor (incoming: from_name, outgoing
-		// type S: self in from_name). A room row keyed by a room JID localpart
-		// never matches UsersByName, so it stays 0 rather than going wrong.
-		if avail["user_id"] && avail["to_name"] && avail["from_name"] && avail["type"] && len(usersByName) > 0 {
-			isZero := `(user_id IS NULL OR user_id = 0)`
-			for _, pair := range []struct {
-				rowType string
-				nameCol string
-				room    bool
-			}{
-				{"S", "to_name", false},
-				{"R", "from_name", false},
-				{"S", "from_name", true},
-				{"R", "from_name", true},
-			} {
-				roomFilter := `COALESCE(is_chatroom, 0) = 0 AND COALESCE(is_groupchat, 0) = 0`
-				if pair.room {
-					roomFilter = `(COALESCE(is_chatroom, 0) = 1 OR COALESCE(is_groupchat, 0) = 1)`
+		withOMLogWritable(profileDir, username, tbl, func(db *sql.DB, avail map[string]bool, _ string) {
+			var sets []string
+			for _, c := range zeroCols {
+				if avail[c] {
+					sets = append(sets, fmt.Sprintf(`"%s" = COALESCE("%s", 0)`, c, c))
 				}
-				rows, qErr := db.Query(fmt.Sprintf(`SELECT DISTINCT "%s" FROM "%s" WHERE %s AND type = ? AND %s AND "%s" != ''`, pair.nameCol, tbl, isZero, roomFilter, pair.nameCol), pair.rowType)
+			}
+			for _, c := range emptyCols {
+				if avail[c] {
+					sets = append(sets, fmt.Sprintf(`"%s" = COALESCE("%s", '')`, c, c))
+				}
+			}
+			if len(sets) > 0 {
+				_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET %s WHERE is_mail IS NULL OR is_announcement IS NULL OR is_api_notify IS NULL OR is_html IS NULL OR is_edit IS NULL`, tbl, strings.Join(sets, ", ")))
+			}
+			// Output Messenger writes '1900-01-01 00:00:00' for unknown read/seen
+			// dates and dereferences message_read_date with .Value in its recents
+			// query; NULL or '' there empties the whole Recent tab. updated_date
+			// stays NULL on official writes, so only blank strings convert.
+			for _, c := range []string{"message_read_date", "seen_date"} {
+				if avail[c] {
+					_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET "%s" = '1900-01-01 00:00:00' WHERE "%s" IS NULL OR TRIM(CAST("%s" AS TEXT)) = ''`, tbl, c, c, c))
+				}
+			}
+			if avail["updated_date"] {
+				_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET "updated_date" = NULL WHERE CAST("updated_date" AS TEXT) != '' AND TRIM(CAST("updated_date" AS TEXT)) = ''`, tbl))
+			}
+			// Backfill user_id for rows left at 0/NULL. DM rows key off the peer
+			// name; chatroom rows key off the actor (incoming: from_name, outgoing
+			// type S: self in from_name). A room row keyed by a room JID localpart
+			// never matches UsersByName, so it stays 0 rather than going wrong.
+			if avail["user_id"] && avail["to_name"] && avail["from_name"] && avail["type"] && len(usersByName) > 0 {
+				isZero := `(user_id IS NULL OR user_id = 0)`
+				for _, pair := range []struct {
+					rowType string
+					nameCol string
+					room    bool
+				}{
+					{"S", "to_name", false},
+					{"R", "from_name", false},
+					{"S", "from_name", true},
+					{"R", "from_name", true},
+				} {
+					roomFilter := `COALESCE(is_chatroom, 0) = 0 AND COALESCE(is_groupchat, 0) = 0`
+					if pair.room {
+						roomFilter = `(COALESCE(is_chatroom, 0) = 1 OR COALESCE(is_groupchat, 0) = 1)`
+					}
+					rows, qErr := db.Query(fmt.Sprintf(`SELECT DISTINCT "%s" FROM "%s" WHERE %s AND type = ? AND %s AND "%s" != ''`, pair.nameCol, tbl, isZero, roomFilter, pair.nameCol), pair.rowType)
+					if qErr == nil {
+						var names []string
+						for rows.Next() {
+							var n string
+							if rows.Scan(&n) == nil && strings.TrimSpace(n) != "" {
+								names = append(names, n)
+							}
+						}
+						_ = rows.Close()
+						for _, n := range names {
+							if uid, ok := usersByName[strings.ToLower(strings.TrimSpace(n))]; ok && uid > 0 {
+								_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET user_id = ? WHERE %s AND type = ? AND %s AND "%s" = ?`, tbl, isZero, roomFilter, pair.nameCol), uid, pair.rowType, n)
+							}
+						}
+					}
+				}
+			}
+			// Official Output writes 0,0 img dims when it cannot size an image;
+			// NULL dims make it decode the file itself, which throws on formats
+			// GDI+ cannot read (e.g. AVIF bytes in a .jpg file). Backfill every
+			// NULL row to 0,0, then fill real pixels where the local file decodes.
+			if avail["img_width"] && avail["img_height"] && avail["file_path"] {
+				_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET img_width = 0, img_height = 0 WHERE img_width IS NULL OR img_height IS NULL`, tbl))
+				rows, qErr := db.Query(fmt.Sprintf(`SELECT message_id, file_path FROM "%s" WHERE (COALESCE(img_width, 0) = 0 OR COALESCE(img_height, 0) = 0) AND COALESCE(file_path, '') != ''`, tbl))
 				if qErr == nil {
-					var names []string
+					type dimRow struct {
+						id   string
+						path string
+					}
+					var pending []dimRow
 					for rows.Next() {
-						var n string
-						if rows.Scan(&n) == nil && strings.TrimSpace(n) != "" {
-							names = append(names, n)
+						var r dimRow
+						if rows.Scan(&r.id, &r.path) == nil {
+							pending = append(pending, r)
 						}
 					}
 					_ = rows.Close()
-					for _, n := range names {
-						if uid, ok := usersByName[strings.ToLower(strings.TrimSpace(n))]; ok && uid > 0 {
-							_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET user_id = ? WHERE %s AND type = ? AND %s AND "%s" = ?`, tbl, isZero, roomFilter, pair.nameCol), uid, pair.rowType, n)
+					for _, r := range pending {
+						w, h := decodeImageDims(r.path)
+						if w > 0 && h > 0 {
+							_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET img_width = ?, img_height = ? WHERE message_id = ?`, tbl), w, h, r.id)
 						}
 					}
 				}
 			}
-		}
-		// Official Output writes 0,0 img dims when it cannot size an image;
-		// NULL dims make it decode the file itself, which throws on formats
-		// GDI+ cannot read (e.g. AVIF bytes in a .jpg file). Backfill every
-		// NULL row to 0,0, then fill real pixels where the local file decodes.
-		if avail["img_width"] && avail["img_height"] && avail["file_path"] {
-			_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET img_width = 0, img_height = 0 WHERE img_width IS NULL OR img_height IS NULL`, tbl))
-			rows, qErr := db.Query(fmt.Sprintf(`SELECT message_id, file_path FROM "%s" WHERE (COALESCE(img_width, 0) = 0 OR COALESCE(img_height, 0) = 0) AND COALESCE(file_path, '') != ''`, tbl))
-			if qErr == nil {
-				type dimRow struct {
-					id   string
-					path string
-				}
-				var pending []dimRow
-				for rows.Next() {
-					var r dimRow
-					if rows.Scan(&r.id, &r.path) == nil {
-						pending = append(pending, r)
+			// Ensure chatroom rows also have is_groupchat = 1 (matching Output Messenger's M202611 schema)
+			if avail["is_chatroom"] && avail["is_groupchat"] {
+				_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET is_groupchat = 1 WHERE is_chatroom = 1 AND COALESCE(is_groupchat, 0) = 0`, tbl))
+			}
+			// Auto-clean broken v0.13.0-v0.13.1 Outpost rooms (<uid>_<ts>@conference.a) which Output Messenger never creates
+			if avail["groupchat_key"] {
+				_, _ = db.Exec(fmt.Sprintf(`DELETE FROM "%s" WHERE lower(COALESCE(groupchat_key, '')) LIKE '%%@conference.a'`, tbl))
+			}
+			// Drop phantom rows from the official server misparsing
+			// StarredMessages<year>.csv as offline chat rows.
+			if avail["message"] && avail["message_id"] {
+				rows, qErr := db.Query(fmt.Sprintf(`SELECT log_id, COALESCE(message_id, ''), COALESCE(message, '') FROM "%s"`, tbl))
+				if qErr == nil {
+					var bogus []int64
+					for rows.Next() {
+						var logID int64
+						var msgID, message string
+						if rows.Scan(&logID, &msgID, &message) == nil && isMisparsedStarLogMessage(msgID, message) {
+							bogus = append(bogus, logID)
+						}
 					}
-				}
-				_ = rows.Close()
-				for _, r := range pending {
-					w, h := decodeImageDims(r.path)
-					if w > 0 && h > 0 {
-						_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET img_width = ?, img_height = ? WHERE message_id = ?`, tbl), w, h, r.id)
+					_ = rows.Close()
+					for _, id := range bogus {
+						_, _ = db.Exec(fmt.Sprintf(`DELETE FROM "%s" WHERE log_id = ?`, tbl), id)
 					}
 				}
 			}
-		}
-		// Ensure chatroom rows also have is_groupchat = 1 (matching Output Messenger's M202611 schema)
-		if avail["is_chatroom"] && avail["is_groupchat"] {
-			_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET is_groupchat = 1 WHERE is_chatroom = 1 AND COALESCE(is_groupchat, 0) = 0`, tbl))
-		}
-		// Auto-clean broken v0.13.0-v0.13.1 Outpost rooms (<uid>_<ts>@conference.a) which Output Messenger never creates
-		if avail["groupchat_key"] {
-			_, _ = db.Exec(fmt.Sprintf(`DELETE FROM "%s" WHERE lower(COALESCE(groupchat_key, '')) LIKE '%%@conference.a'`, tbl))
-		}
-		// Drop phantom rows from the official server misparsing
-		// StarredMessages<year>.csv as offline chat rows.
-		if avail["message"] && avail["message_id"] {
-			rows, qErr := db.Query(fmt.Sprintf(`SELECT log_id, COALESCE(message_id, ''), COALESCE(message, '') FROM "%s"`, tbl))
-			if qErr == nil {
-				var bogus []int64
-				for rows.Next() {
-					var logID int64
-					var msgID, message string
-					if rows.Scan(&logID, &msgID, &message) == nil && isMisparsedStarLogMessage(msgID, message) {
-						bogus = append(bogus, logID)
-					}
-				}
-				_ = rows.Close()
-				for _, id := range bogus {
-					_, _ = db.Exec(fmt.Sprintf(`DELETE FROM "%s" WHERE log_id = ?`, tbl), id)
-				}
-			}
-		}
-		_ = db.Close()
+		})
 	}
 }
 
@@ -699,18 +876,15 @@ func deleteOMLogRoomMessages(profileDir, username, roomKey string) {
 	now := time.Now()
 	for i := 0; i < 6; i++ {
 		tbl := "M" + now.AddDate(0, -i, 0).Format("200601")
-		db, avail, _, err := openOMLogWritable(profileDir, username, tbl)
-		if err != nil {
-			continue
-		}
-		if avail["groupchat_key"] {
-			_, _ = db.Exec(fmt.Sprintf(`DELETE FROM "%s" WHERE lower(COALESCE(groupchat_key, '')) = ?`, tbl), rk)
-		}
-		if i == 0 {
-			_, _ = db.Exec(`DELETE FROM om_groupchat WHERE lower(COALESCE(groupchat_key, '')) = ? OR lower(COALESCE(groupchat_new_key, '')) = ?`, rk, rk)
-			_, _ = db.Exec(`DELETE FROM om_groupchat_user WHERE lower(COALESCE(groupchat_key, '')) = ? OR lower(COALESCE(groupchat_new_key, '')) = ?`, rk, rk)
-		}
-		_ = db.Close()
+		withOMLogWritable(profileDir, username, tbl, func(db *sql.DB, avail map[string]bool, _ string) {
+			if avail["groupchat_key"] {
+				_, _ = db.Exec(fmt.Sprintf(`DELETE FROM "%s" WHERE lower(COALESCE(groupchat_key, '')) = ?`, tbl), rk)
+			}
+			if i == 0 {
+				_, _ = db.Exec(`DELETE FROM om_groupchat WHERE lower(COALESCE(groupchat_key, '')) = ? OR lower(COALESCE(groupchat_new_key, '')) = ?`, rk, rk)
+				_, _ = db.Exec(`DELETE FROM om_groupchat_user WHERE lower(COALESCE(groupchat_key, '')) = ? OR lower(COALESCE(groupchat_new_key, '')) = ?`, rk, rk)
+			}
+		})
 	}
 }
 
@@ -722,15 +896,12 @@ func updateOMLogReaction(profileDir, username, table, msgID, reactedUsers string
 	omLogWriteMu.Lock()
 	defer omLogWriteMu.Unlock()
 
-	db, avail, tbl, err := openOMLogWritable(profileDir, username, table)
-	if err != nil {
-		return
-	}
-	defer db.Close()
-	if !avail["message_id"] || !avail["reacted_users"] {
-		return
-	}
-	_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET "reacted_users" = ? WHERE message_id = ?`, tbl), reactedUsers, msgID)
+	withOMLogWritable(profileDir, username, table, func(db *sql.DB, avail map[string]bool, tbl string) {
+		if !avail["message_id"] || !avail["reacted_users"] {
+			return
+		}
+		_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET "reacted_users" = ? WHERE message_id = ?`, tbl), reactedUsers, msgID)
+	})
 }
 
 // updateOMLogFilePath patches the file_path column of an existing row.
@@ -745,15 +916,12 @@ func updateOMLogFilePath(profileDir, username, table, msgID, filePath string) {
 	omLogWriteMu.Lock()
 	defer omLogWriteMu.Unlock()
 
-	db, avail, tbl, err := openOMLogWritable(profileDir, username, table)
-	if err != nil {
-		return
-	}
-	defer db.Close()
-	if !avail["message_id"] || !avail["file_path"] {
-		return
-	}
-	_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET "file_path" = ? WHERE message_id = ? AND (file_path IS NULL OR file_path = '')`, tbl), filePath, msgID)
+	withOMLogWritable(profileDir, username, table, func(db *sql.DB, avail map[string]bool, tbl string) {
+		if !avail["message_id"] || !avail["file_path"] {
+			return
+		}
+		_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET "file_path" = ? WHERE message_id = ? AND (file_path IS NULL OR file_path = '')`, tbl), filePath, msgID)
+	})
 }
 
 func omLogReactedUsers(profileDir, username, table, msgID string) string {
@@ -764,16 +932,13 @@ func omLogReactedUsers(profileDir, username, table, msgID string) string {
 	omLogWriteMu.Lock()
 	defer omLogWriteMu.Unlock()
 
-	db, avail, tbl, err := openOMLogWritable(profileDir, username, table)
-	if err != nil {
-		return ""
-	}
-	defer db.Close()
-	if !avail["message_id"] || !avail["reacted_users"] {
-		return ""
-	}
 	var v string
-	_ = db.QueryRow(fmt.Sprintf(`SELECT COALESCE(reacted_users,'') FROM "%s" WHERE message_id = ? LIMIT 1`, tbl), msgID).Scan(&v)
+	withOMLogWritable(profileDir, username, table, func(db *sql.DB, avail map[string]bool, tbl string) {
+		if !avail["message_id"] || !avail["reacted_users"] {
+			return
+		}
+		_ = db.QueryRow(fmt.Sprintf(`SELECT COALESCE(reacted_users,'') FROM "%s" WHERE message_id = ? LIMIT 1`, tbl), msgID).Scan(&v)
+	})
 	return v
 }
 
@@ -788,25 +953,22 @@ func updateOMLogVote(profileDir, username, table, msgID, vote string) {
 	omLogWriteMu.Lock()
 	defer omLogWriteMu.Unlock()
 
-	db, avail, tbl, err := openOMLogWritable(profileDir, username, table)
-	if err != nil {
-		return
-	}
-	defer db.Close()
-	if !avail["message_id"] || !avail["voted_users"] {
-		return
-	}
-	var cur string
-	_ = db.QueryRow(fmt.Sprintf(`SELECT COALESCE(voted_users,'') FROM "%s" WHERE message_id = ? LIMIT 1`, tbl), msgID).Scan(&cur)
-	next := vote
-	if strings.TrimSpace(cur) != "" {
-		if !strings.Contains(cur, vote) {
-			next = cur + ";" + vote
-		} else {
-			next = cur
+	withOMLogWritable(profileDir, username, table, func(db *sql.DB, avail map[string]bool, tbl string) {
+		if !avail["message_id"] || !avail["voted_users"] {
+			return
 		}
-	}
-	_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET "voted_users" = ? WHERE message_id = ?`, tbl), next, msgID)
+		var cur string
+		_ = db.QueryRow(fmt.Sprintf(`SELECT COALESCE(voted_users,'') FROM "%s" WHERE message_id = ? LIMIT 1`, tbl), msgID).Scan(&cur)
+		next := vote
+		if strings.TrimSpace(cur) != "" {
+			if !strings.Contains(cur, vote) {
+				next = cur + ";" + vote
+			} else {
+				next = cur
+			}
+		}
+		_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET "voted_users" = ? WHERE message_id = ?`, tbl), next, msgID)
+	})
 }
 
 func updateOMLogRead(profileDir, username, table, msgID string) {
@@ -817,15 +979,12 @@ func updateOMLogRead(profileDir, username, table, msgID string) {
 	omLogWriteMu.Lock()
 	defer omLogWriteMu.Unlock()
 
-	db, avail, tbl, err := openOMLogWritable(profileDir, username, table)
-	if err != nil {
-		return
-	}
-	defer db.Close()
-	if !avail["message_id"] || !avail["is_unread"] {
-		return
-	}
-	_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET "is_unread" = 0 WHERE message_id = ?`, tbl), msgID)
+	withOMLogWritable(profileDir, username, table, func(db *sql.DB, avail map[string]bool, tbl string) {
+		if !avail["message_id"] || !avail["is_unread"] {
+			return
+		}
+		_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET "is_unread" = 0 WHERE message_id = ?`, tbl), msgID)
+	})
 }
 
 func updateOMLogAck(profileDir, username, table, msgID, acknowledgedUsers string) {
@@ -836,28 +995,25 @@ func updateOMLogAck(profileDir, username, table, msgID, acknowledgedUsers string
 	omLogWriteMu.Lock()
 	defer omLogWriteMu.Unlock()
 
-	db, avail, tbl, err := openOMLogWritable(profileDir, username, table)
-	if err != nil {
-		return
-	}
-	defer db.Close()
-	if !avail["message_id"] {
-		return
-	}
-	var sets []string
-	var vals []any
-	if avail["is_acknowledged"] {
-		sets = append(sets, `"is_acknowledged" = 1`)
-	}
-	if avail["acknowledged_users"] {
-		sets = append(sets, `"acknowledged_users" = ?`)
-		vals = append(vals, acknowledgedUsers)
-	}
-	if len(sets) == 0 {
-		return
-	}
-	vals = append(vals, msgID)
-	_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET %s WHERE message_id = ?`, tbl, strings.Join(sets, ", ")), vals...)
+	withOMLogWritable(profileDir, username, table, func(db *sql.DB, avail map[string]bool, tbl string) {
+		if !avail["message_id"] {
+			return
+		}
+		var sets []string
+		var vals []any
+		if avail["is_acknowledged"] {
+			sets = append(sets, `"is_acknowledged" = 1`)
+		}
+		if avail["acknowledged_users"] {
+			sets = append(sets, `"acknowledged_users" = ?`)
+			vals = append(vals, acknowledgedUsers)
+		}
+		if len(sets) == 0 {
+			return
+		}
+		vals = append(vals, msgID)
+		_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET %s WHERE message_id = ?`, tbl, strings.Join(sets, ", ")), vals...)
+	})
 }
 
 func updateOMLogAckRequest(profileDir, username, table, msgID string) {
@@ -868,15 +1024,12 @@ func updateOMLogAckRequest(profileDir, username, table, msgID string) {
 	omLogWriteMu.Lock()
 	defer omLogWriteMu.Unlock()
 
-	db, avail, tbl, err := openOMLogWritable(profileDir, username, table)
-	if err != nil {
-		return
-	}
-	defer db.Close()
-	if !avail["message_id"] || !avail["is_acknowledgement"] {
-		return
-	}
-	_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET "is_acknowledgement" = 1 WHERE message_id = ?`, tbl), msgID)
+	withOMLogWritable(profileDir, username, table, func(db *sql.DB, avail map[string]bool, tbl string) {
+		if !avail["message_id"] || !avail["is_acknowledgement"] {
+			return
+		}
+		_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET "is_acknowledgement" = 1 WHERE message_id = ?`, tbl), msgID)
+	})
 }
 
 func omLogMessageExists(profileDir, username, table, msgID string) bool {
@@ -885,19 +1038,17 @@ func omLogMessageExists(profileDir, username, table, msgID string) bool {
 	}
 	omLogWriteMu.Lock()
 	defer omLogWriteMu.Unlock()
-	db, avail, tbl, err := openOMLogWritable(profileDir, username, table)
-	if err != nil {
-		return false
-	}
-	defer db.Close()
-	if !avail["message_id"] {
-		return false
-	}
-	var exists int
-	if err := db.QueryRow(fmt.Sprintf(`SELECT 1 FROM "%s" WHERE message_id = ? LIMIT 1`, tbl), msgID).Scan(&exists); err != nil {
-		return false
-	}
-	return true
+	found := false
+	withOMLogWritable(profileDir, username, table, func(db *sql.DB, avail map[string]bool, tbl string) {
+		if !avail["message_id"] {
+			return
+		}
+		var exists int
+		if err := db.QueryRow(fmt.Sprintf(`SELECT 1 FROM "%s" WHERE message_id = ? LIMIT 1`, tbl), msgID).Scan(&exists); err == nil {
+			found = true
+		}
+	})
+	return found
 }
 
 func updateOMLogReplace(profileDir, username, table, msgID, newBody string, isDelete bool) {
@@ -908,42 +1059,39 @@ func updateOMLogReplace(profileDir, username, table, msgID, newBody string, isDe
 	omLogWriteMu.Lock()
 	defer omLogWriteMu.Unlock()
 
-	db, avail, tbl, err := openOMLogWritable(profileDir, username, table)
-	if err != nil {
-		return
-	}
-	defer db.Close()
-	if !avail["message_id"] {
-		return
-	}
-	var sets []string
-	var vals []any
-	if avail["is_edit"] {
-		sets = append(sets, `"is_edit" = 1`)
-	}
-	if avail["message"] {
-		sets = append(sets, `"message" = ?`)
-		if isDelete {
-			vals = append(vals, "")
-		} else {
-			vals = append(vals, newBody)
+	withOMLogWritable(profileDir, username, table, func(db *sql.DB, avail map[string]bool, tbl string) {
+		if !avail["message_id"] {
+			return
 		}
-	}
-	if isDelete {
-		if avail["is_file"] {
-			sets = append(sets, `"is_file" = 0`)
+		var sets []string
+		var vals []any
+		if avail["is_edit"] {
+			sets = append(sets, `"is_edit" = 1`)
 		}
-		for _, col := range []string{"file_name", "file_path", "file_size", "file_mode", "file_description"} {
-			if avail[col] {
-				sets = append(sets, fmt.Sprintf(`"%s" = ''`, col))
+		if avail["message"] {
+			sets = append(sets, `"message" = ?`)
+			if isDelete {
+				vals = append(vals, "")
+			} else {
+				vals = append(vals, newBody)
 			}
 		}
-	}
-	if len(sets) > 0 {
-		vals = append(vals, msgID)
-		_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET %s WHERE message_id = ? COLLATE NOCASE`, tbl, strings.Join(sets, ", ")), vals...)
-	}
-	if isDelete {
-		_, _ = db.Exec(`DELETE FROM om_starred_messages WHERE message_id = ? COLLATE NOCASE`, msgID)
-	}
+		if isDelete {
+			if avail["is_file"] {
+				sets = append(sets, `"is_file" = 0`)
+			}
+			for _, col := range []string{"file_name", "file_path", "file_size", "file_mode", "file_description"} {
+				if avail[col] {
+					sets = append(sets, fmt.Sprintf(`"%s" = ''`, col))
+				}
+			}
+		}
+		if len(sets) > 0 {
+			vals = append(vals, msgID)
+			_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET %s WHERE message_id = ? COLLATE NOCASE`, tbl, strings.Join(sets, ", ")), vals...)
+		}
+		if isDelete {
+			_, _ = db.Exec(`DELETE FROM om_starred_messages WHERE message_id = ? COLLATE NOCASE`, msgID)
+		}
+	})
 }

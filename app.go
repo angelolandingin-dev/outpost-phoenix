@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -61,6 +62,8 @@ type BootstrapData struct {
 type App struct {
 	ctx                context.Context
 	mu                 sync.RWMutex
+	loginMu            sync.Mutex
+	authGen            uint64
 	stopCh             chan struct{}
 	config             AppConfig
 	auth               AuthState
@@ -77,8 +80,11 @@ type App struct {
 	quitting           bool
 	wasMaximized       bool
 	sentReadIDs        map[string]bool
+	sentReadOrder      []string
 	lastPassword       string
 	reconnecting       bool
+	reconnectDelays    []time.Duration
+	dialXMPPFn         func(XMPPCredentials, XMPPCallbacks) (*XMPPClient, error)
 	profilesSynced     bool
 	photoDlMu          sync.Mutex
 	pendingPhotoUIDs   map[int64]bool
@@ -92,15 +98,16 @@ type App struct {
 }
 
 type QueuedMessage struct {
-	Username   string `json:"username"`
-	MessageID  string `json:"messageId"`
-	ToJID      string `json:"toJid"`
-	TargetName string `json:"targetName"`
-	Body       string `json:"body"`
-	ReplyToID  string `json:"replyToId,omitempty"`
-	IsRoom     bool   `json:"isRoom,omitempty"`
-	NeedAck    bool   `json:"needAck,omitempty"`
-	CreatedAt  int64  `json:"createdAt"`
+	Username    string `json:"username"`
+	MessageID   string `json:"messageId"`
+	ToJID       string `json:"toJid"`
+	TargetName  string `json:"targetName"`
+	Body        string `json:"body"`
+	ReplyToID   string `json:"replyToId,omitempty"`
+	IsRoom      bool   `json:"isRoom,omitempty"`
+	NeedAck     bool   `json:"needAck,omitempty"`
+	AtNotifyIDs string `json:"atNotifyIds,omitempty"`
+	CreatedAt   int64  `json:"createdAt"`
 }
 
 func outboxFilePath() string {
@@ -125,9 +132,8 @@ func saveOutboxFile(items []QueuedMessage) {
 		_ = os.Remove(p)
 		return
 	}
-	_ = os.MkdirAll(filepath.Dir(p), 0o755)
 	if raw, err := json.MarshalIndent(items, "", "  "); err == nil {
-		_ = os.WriteFile(p, raw, 0o600)
+		_ = writeFileAtomic(p, raw, 0o600)
 	}
 }
 
@@ -215,7 +221,7 @@ func (a *App) flushOutbox() {
 			remaining = append(remaining, it)
 			continue
 		}
-		if _, err := client.SendChatWithID(it.MessageID, it.ToJID, it.Body, it.ReplyToID, it.IsRoom, it.NeedAck, a.roomRSID(it.ToJID)); err != nil {
+		if _, err := client.SendChatWithMeta(it.MessageID, it.ToJID, it.Body, it.ReplyToID, it.IsRoom, it.NeedAck, it.TargetName, it.AtNotifyIDs, a.roomRSID(it.ToJID)); err != nil {
 			remaining = append(remaining, it)
 			if isTransientXMPPErr(err) {
 				stopped = true
@@ -444,8 +450,9 @@ func (a *App) beforeClose(ctx context.Context) bool {
 	closeToTray := a.config.CloseToTray
 	a.mu.RUnlock()
 	if !quitting && closeToTray {
+		wasMax := runtime.WindowIsMaximised(ctx)
 		a.mu.Lock()
-		a.wasMaximized = runtime.WindowIsMaximised(ctx)
+		a.wasMaximized = wasMax
 		a.mu.Unlock()
 		runtime.WindowHide(ctx)
 		return true
@@ -498,6 +505,7 @@ func (a *App) prepareForUpdateExit() {
 	if client != nil {
 		client.Close()
 	}
+	closeSQLitePool()
 	ReleaseSingleInstance()
 }
 
@@ -514,6 +522,7 @@ func (a *App) shutdown(ctx context.Context) {
 	if client != nil {
 		client.Close()
 	}
+	closeSQLitePool()
 	if a.stopCh != nil {
 		select {
 		case <-a.stopCh:
@@ -583,6 +592,9 @@ func (a *App) loadLocalHistory() {
 	}
 	a.status.MessageCount = len(msgs)
 	a.mu.Unlock()
+	if profileDir != "" {
+		enableSQLitePool(profileDir)
+	}
 }
 
 func loginNeedsHistoryReload(hadMessages bool, profileDir, prevUsername, username string) bool {
@@ -590,6 +602,13 @@ func loginNeedsHistoryReload(hadMessages bool, profileDir, prevUsername, usernam
 }
 
 func (a *App) Login(host string, port int, username, password string, remember bool) (BootstrapData, error) {
+	return a.loginInternal(host, port, username, password, remember, false)
+}
+
+func (a *App) loginInternal(host string, port int, username, password string, remember bool, isReconnect bool) (BootstrapData, error) {
+	a.loginMu.Lock()
+	defer a.loginMu.Unlock()
+
 	host = strings.TrimSpace(host)
 	username = strings.TrimSpace(username)
 	if port <= 0 {
@@ -598,6 +617,23 @@ func (a *App) Login(host string, port int, username, password string, remember b
 
 	// Close any existing XMPP session first
 	a.mu.Lock()
+	if a.quitting {
+		a.mu.Unlock()
+		return a.GetBootstrap(), fmt.Errorf("app shutting down")
+	}
+	if isReconnect {
+		if !a.auth.Authenticated || a.lastPassword == "" {
+			a.reconnecting = false
+			a.mu.Unlock()
+			return a.GetBootstrap(), fmt.Errorf("reconnect cancelled")
+		}
+		if a.xmpp != nil {
+			a.reconnecting = false
+			a.mu.Unlock()
+			return a.GetBootstrap(), nil
+		}
+	}
+	gen := a.authGen
 	old := a.xmpp
 	a.xmpp = nil
 	a.livePresenceByUID = make(map[int64]XMPPPresenceEvent)
@@ -616,6 +652,7 @@ func (a *App) Login(host string, port int, username, password string, remember b
 	}
 	initProfileDir := a.profileDir
 	hadMessages := len(a.messages) > 0
+	dialFn := a.dialXMPPFn
 	a.mu.Unlock()
 	if old != nil {
 		old.Close()
@@ -630,7 +667,10 @@ func (a *App) Login(host string, port int, username, password string, remember b
 	// depend on post-dial state, the OMLog history on disk would be skipped.
 	needHistoryReload := loginNeedsHistoryReload(hadMessages, initProfileDir, prevUsername, username)
 
-	client, err := DialAndLoginXMPP(XMPPCredentials{
+	if dialFn == nil {
+		dialFn = DialAndLoginXMPP
+	}
+	client, err := dialFn(XMPPCredentials{
 		Host:       host,
 		Port:       port,
 		Username:   username,
@@ -661,7 +701,22 @@ func (a *App) Login(host string, port int, username, password string, remember b
 		OnDisconnected:     a.handleXMPPDisconnect,
 	})
 	if err != nil {
+		if isReconnect && !isPermanentAuthError(err) {
+			a.mu.Lock()
+			stillActive := !a.quitting && a.auth.Authenticated && a.authGen == gen
+			if stillActive {
+				a.status.Connected = false
+				a.status.Error = "Reconnecting: " + err.Error()
+			}
+			statusCopy := a.status
+			a.mu.Unlock()
+			if stillActive && a.ctx != nil {
+				runtime.EventsEmit(a.ctx, "om:status", statusCopy)
+			}
+			return a.GetBootstrap(), err
+		}
 		a.mu.Lock()
+		a.reconnecting = false
 		a.auth = AuthState{
 			Authenticated: false,
 			Host:          host,
@@ -684,6 +739,13 @@ func (a *App) Login(host string, port int, username, password string, remember b
 
 	nowStr := time.Now().Format("15:04:05")
 	a.mu.Lock()
+	if a.quitting || a.authGen != gen || (isReconnect && !a.auth.Authenticated) {
+		a.mu.Unlock()
+		if client != nil {
+			client.Close()
+		}
+		return a.GetBootstrap(), fmt.Errorf("login cancelled")
+	}
 	a.xmpp = client
 	a.lastPassword = password
 	a.reconnecting = false
@@ -748,6 +810,9 @@ func (a *App) Login(host string, port int, username, password string, remember b
 			diskMeta = newMetadataCache()
 		}
 
+		if profileDir != "" {
+			enableSQLitePool(profileDir)
+		}
 		a.mu.Lock()
 		a.profileDir = profileDir
 		a.status.ProfileDir = profileDir
@@ -894,6 +959,7 @@ func (a *App) Login(host string, port int, username, password string, remember b
 
 func (a *App) Logout() BootstrapData {
 	a.mu.Lock()
+	a.authGen++
 	client := a.xmpp
 	a.xmpp = nil
 	a.lastPassword = ""
@@ -909,6 +975,7 @@ func (a *App) Logout() BootstrapData {
 	a.status.SelfName = ""
 	a.messages = nil
 	a.sentReadIDs = make(map[string]bool)
+	a.sentReadOrder = nil
 	a.livePresenceByUID = make(map[int64]XMPPPresenceEvent)
 	a.livePresenceByBare = make(map[string]XMPPPresenceEvent)
 	cfgCopy := a.config
@@ -919,6 +986,7 @@ func (a *App) Logout() BootstrapData {
 	if client != nil {
 		client.Close()
 	}
+	closeSQLitePool()
 	_ = saveConfigFile(cfgCopy)
 
 	if a.ctx != nil {
@@ -1237,14 +1305,12 @@ func (a *App) handleXMPPRoster(items []Contact) {
 	}
 	a.mu.Unlock()
 
-	for _, c := range contactsCopy {
-		if c.ServerUserID > 0 {
-			go upsertOMDBUser(profDir, c)
+	go func(dir string, list []Contact, title string) {
+		upsertOMDBUsersBatch(dir, list)
+		if title != "" {
+			upsertOMDBSetting(dir, "UserTitle", title)
 		}
-	}
-	if selfTitle != "" {
-		go upsertOMDBSetting(profDir, "UserTitle", selfTitle)
-	}
+	}(profDir, contactsCopy, selfTitle)
 
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "om:directory", map[string]any{
@@ -1947,21 +2013,42 @@ func (a *App) handleXMPPPinMessage(ev XMPPPinEvent) {
 // log entries, mirroring official UpdateReadMessages / ProcessActivityLogs:
 // room entries and acks land in acknowledged_users, S/R ids clear is_unread.
 func (a *App) handleXMPPReadSync(ev XMPPReadSyncEvent) {
+	a.mu.RLock()
 	profDir := a.profileDir
 	username := a.auth.Username
 	if username == "" {
 		username = a.config.Username
 	}
-	a.mu.RLock()
-	nameForUID := func(uid int64) string {
-		if a.meta != nil {
-			if c, ok := a.meta.UsersByServerID[uid]; ok && strings.TrimSpace(c.DisplayName) != "" {
-				return c.DisplayName
+	uidNames := make(map[int64]string)
+	if a.meta != nil {
+		for uid, c := range a.meta.UsersByServerID {
+			if name := strings.TrimSpace(c.DisplayName); name != "" {
+				uidNames[uid] = name
 			}
+		}
+	}
+	a.mu.RUnlock()
+
+	nameForUID := func(uid int64) string {
+		if name, ok := uidNames[uid]; ok {
+			return name
 		}
 		return fmt.Sprintf("%d", uid)
 	}
-	a.mu.RUnlock()
+
+	var dbOps []func()
+	flushDBOps := func() {
+		if len(dbOps) == 0 {
+			return
+		}
+		ops := dbOps
+		dbOps = nil
+		go func() {
+			for _, op := range ops {
+				op()
+			}
+		}()
+	}
 
 	fieldAt := func(f []string, i int) string {
 		if i < 0 || i >= len(f) {
@@ -1977,7 +2064,9 @@ func (a *App) handleXMPPReadSync(ev XMPPReadSyncEvent) {
 	}
 	applyRoom := func(entries []XMPPReadEntry) {
 		type roomReaderUpdate struct{ table, msgID, readUsers string }
+		type roomAckUpdate struct{ table, msgID, name string }
 		var readerUpdates []roomReaderUpdate
+		var ackUpdates []roomAckUpdate
 		var receipts []map[string]any
 		a.mu.Lock()
 		for _, e := range entries {
@@ -2025,11 +2114,16 @@ func (a *App) handleXMPPReadSync(ev XMPPReadSyncEvent) {
 			if name == "" {
 				name = uidName(fieldAt(f, 3))
 			}
-			go updateOMLogAck(profDir, username, fieldAt(f, 5), msgID, name)
+			ackUpdates = append(ackUpdates, roomAckUpdate{fieldAt(f, 5), msgID, name})
 		}
 		a.mu.Unlock()
+		for _, u := range ackUpdates {
+			u := u
+			dbOps = append(dbOps, func() { updateOMLogAck(profDir, username, u.table, u.msgID, u.name) })
+		}
 		for _, u := range readerUpdates {
-			go updateOMLogReceipt(profDir, username, u.table, u.msgID, false, false, "", u.readUsers)
+			u := u
+			dbOps = append(dbOps, func() { updateOMLogReceipt(profDir, username, u.table, u.msgID, false, false, "", u.readUsers) })
 		}
 		if a.ctx != nil {
 			for _, ev := range receipts {
@@ -2044,17 +2138,21 @@ func (a *App) handleXMPPReadSync(ev XMPPReadSyncEvent) {
 				continue
 			}
 			if msgID := fieldAt(f, 0); msgID != "" {
-				go updateOMLogAck(profDir, username, fieldAt(f, 4), msgID, uidName(fieldAt(f, 2)))
+				tbl := fieldAt(f, 4)
+				who := uidName(fieldAt(f, 2))
+				dbOps = append(dbOps, func() { updateOMLogAck(profDir, username, tbl, msgID, who) })
 			}
 		}
 	}
 	saveReadDate := func() {
-		go upsertOMDBSetting(profDir, "ReadMessageUpdatedDate", time.Now().UTC().Format("2006-01-02 15:04:05"))
+		nowUTC := time.Now().UTC().Format("2006-01-02 15:04:05")
+		dbOps = append(dbOps, func() { upsertOMDBSetting(profDir, "ReadMessageUpdatedDate", nowUTC) })
 	}
 
 	if ev.Cmd == 89 {
 		if ev.Chatroom {
 			applyRoom(ev.Entries)
+			flushDBOps()
 			return
 		}
 		text2 := ""
@@ -2067,16 +2165,21 @@ func (a *App) handleXMPPReadSync(ev XMPPReadSyncEvent) {
 			id := fieldAt(f, 1)
 			switch code {
 			case "DL":
-				go updateOMLogReceipt(profDir, username, "", id, true, false, "", "")
+				msgID := id
+				dbOps = append(dbOps, func() { updateOMLogReceipt(profDir, username, "", msgID, true, false, "", "") })
 				continue
 			case "SR":
-				go deleteOMLogStarred(profDir, username, id)
+				msgID := id
+				dbOps = append(dbOps, func() { deleteOMLogStarred(profDir, username, msgID) })
 			case "GA":
-				go updateOMLogAck(profDir, username, fieldAt(f, 5), id, uidName(fieldAt(f, 3)))
+				tbl, msgID, who := fieldAt(f, 5), id, uidName(fieldAt(f, 3))
+				dbOps = append(dbOps, func() { updateOMLogAck(profDir, username, tbl, msgID, who) })
 			case "A":
-				go updateOMLogAck(profDir, username, fieldAt(f, 4), id, uidName(fieldAt(f, 3)))
+				tbl, msgID, who := fieldAt(f, 4), id, uidName(fieldAt(f, 3))
+				dbOps = append(dbOps, func() { updateOMLogAck(profDir, username, tbl, msgID, who) })
 			case "S", "R":
-				go updateOMLogRead(profDir, username, "", id)
+				msgID := id
+				dbOps = append(dbOps, func() { updateOMLogRead(profDir, username, "", msgID) })
 			default:
 				logFileRxLine("READ89SKIP code=%s", code)
 				continue
@@ -2092,9 +2195,11 @@ func (a *App) handleXMPPReadSync(ev XMPPReadSyncEvent) {
 			}
 		}
 		if text2 != "" {
-			go upsertOMDBSetting(profDir, "LastSyncActivityMessageID ", text2)
+			syncID := text2
+			dbOps = append(dbOps, func() { upsertOMDBSetting(profDir, "LastSyncActivityMessageID", syncID) })
 		}
 		saveReadDate()
+		flushDBOps()
 		return
 	}
 
@@ -2102,6 +2207,7 @@ func (a *App) handleXMPPReadSync(ev XMPPReadSyncEvent) {
 	if ev.Chatroom {
 		applyRoom(ev.Entries)
 		saveReadDate()
+		flushDBOps()
 		return
 	}
 	if ev.RMType == "GA" {
@@ -2111,10 +2217,13 @@ func (a *App) handleXMPPReadSync(ev XMPPReadSyncEvent) {
 				continue
 			}
 			if msgID := fieldAt(f, 0); msgID != "" {
-				go updateOMLogAck(profDir, username, fieldAt(f, 5), msgID, uidName(fieldAt(f, 2)))
+				tbl := fieldAt(f, 5)
+				who := uidName(fieldAt(f, 2))
+				dbOps = append(dbOps, func() { updateOMLogAck(profDir, username, tbl, msgID, who) })
 			}
 		}
 		saveReadDate()
+		flushDBOps()
 		return
 	}
 	if ev.Matched {
@@ -2125,13 +2234,15 @@ func (a *App) handleXMPPReadSync(ev XMPPReadSyncEvent) {
 			for _, e := range ev.Entries {
 				if len(e.Fields) > 0 {
 					if id := fieldAt(e.Fields, 0); id != "" {
-						go updateOMLogRead(profDir, username, "", id)
+						msgID := id
+						dbOps = append(dbOps, func() { updateOMLogRead(profDir, username, "", msgID) })
 					}
 				}
 			}
 		}
 	}
 	saveReadDate()
+	flushDBOps()
 }
 
 // requestReadStateSync sends the cmd=74 S/R/A/GA sync requests, mirroring
@@ -2141,6 +2252,7 @@ func (a *App) requestReadStateSync(client *XMPPClient) {
 		return
 	}
 	a.mu.RLock()
+	profDir := a.profileDir
 	msgs := append([]Message{}, a.messages...)
 	selfName := strings.TrimSpace(a.status.SelfName)
 	var selfUID int64
@@ -2192,15 +2304,43 @@ func (a *App) requestReadStateSync(client *XMPPClient) {
 			lastIn[m.ConvoKey] = id
 		}
 	}
-	sIDs := make([]string, 0, len(lastOut))
-	for _, id := range lastOut {
-		sIDs = append(sIDs, id)
+	var lastOutID, lastInID string
+	var outConvoKeys, inConvoKeys []string
+	outSeen := make(map[string]bool, len(lastOut))
+	inSeen := make(map[string]bool, len(lastIn))
+	for _, m := range msgs {
+		id := strings.TrimSpace(m.MessageID)
+		if id == "" || m.IsChatroom {
+			continue
+		}
+		if m.IsOutgoing {
+			lastOutID = id
+			if !outSeen[m.ConvoKey] {
+				outSeen[m.ConvoKey] = true
+				outConvoKeys = append(outConvoKeys, m.ConvoKey)
+			}
+		} else {
+			lastInID = id
+			if !inSeen[m.ConvoKey] {
+				inSeen[m.ConvoKey] = true
+				inConvoKeys = append(inConvoKeys, m.ConvoKey)
+			}
+		}
 	}
-	rIDs := make([]string, 0, len(lastIn))
-	for _, id := range lastIn {
-		rIDs = append(rIDs, id)
+	sIDs := make([]string, 0, len(outConvoKeys))
+	for _, k := range outConvoKeys {
+		sIDs = append(sIDs, lastOut[k])
 	}
-	syncDate := getOMDBSetting(a.profileDir, "ReadMessageUpdatedDate")
+	rIDs := make([]string, 0, len(inConvoKeys))
+	for _, k := range inConvoKeys {
+		rIDs = append(rIDs, lastIn[k])
+	}
+	ackPeerUIDs := make([]int64, 0, len(ackByPeer))
+	for uid := range ackByPeer {
+		ackPeerUIDs = append(ackPeerUIDs, uid)
+	}
+	sort.Slice(ackPeerUIDs, func(i, j int) bool { return ackPeerUIDs[i] < ackPeerUIDs[j] })
+	syncDate := getOMDBSetting(profDir, "ReadMessageUpdatedDate")
 	if client.AboveVersion("1.5.0") {
 		// cmd=89 activity-log sync replaces cmd=74 on newer servers.
 		updated := syncDate
@@ -2213,10 +2353,10 @@ func (a *App) requestReadStateSync(client *XMPPClient) {
 			}
 			return ids[len(ids)-1]
 		}
-		_ = client.RequestActivityLog("S", lastOf(sIDs), 0, "", updated, syncDate)
-		_ = client.RequestActivityLog("R", lastOf(rIDs), 0, "", updated, syncDate)
-		for uid, ids := range ackByPeer {
-			_ = client.RequestActivityLog("A", lastOf(ids), uid, "", updated, syncDate)
+		_ = client.RequestActivityLog("S", lastOutID, 0, "", updated, syncDate)
+		_ = client.RequestActivityLog("R", lastInID, 0, "", updated, syncDate)
+		for _, uid := range ackPeerUIDs {
+			_ = client.RequestActivityLog("A", lastOf(ackByPeer[uid]), uid, "", updated, syncDate)
 		}
 		if len(roomIDs) > 0 && selfUID > 0 {
 			gk := ""
@@ -2232,8 +2372,8 @@ func (a *App) requestReadStateSync(client *XMPPClient) {
 	}
 	_ = client.RequestReadMessages("S", sIDs, 0, syncDate)
 	_ = client.RequestReadMessages("R", rIDs, 0, syncDate)
-	for uid, ids := range ackByPeer {
-		_ = client.RequestReadMessages("A", ids, uid, syncDate)
+	for _, uid := range ackPeerUIDs {
+		_ = client.RequestReadMessages("A", ackByPeer[uid], uid, syncDate)
 	}
 	if len(roomIDs) > 0 && selfUID > 0 {
 		gaMid := roomIDs[len(roomIDs)-1] + "|" + strconv.FormatInt(selfUID, 10) + "|" + strings.Join(roomIDs, ",")
@@ -2955,8 +3095,10 @@ func (a *App) InviteToGroupChat(req InviteGroupRequest) (SendResult, error) {
 	}
 
 	a.mu.Lock()
+	profDir := a.profileDir
 	var contactsCopy []Contact
 	var roomsCopy []Chatroom
+	var persistedMembers []ChatroomMember
 	var roomNameForForm string
 	var ownersForm, adminsForm, membersForm []string
 	adminOnlyForForm := false
@@ -2978,6 +3120,7 @@ func (a *App) InviteToGroupChat(req InviteGroupRequest) (SendResult, error) {
 				roomNameForForm = r.Name
 				adminOnlyForForm = r.AdminOnly
 				allowLeaveForForm = r.AllowLeave
+				persistedMembers = append([]ChatroomMember(nil), r.Members...)
 				for _, m := range r.Members {
 					jid := fmt.Sprintf("%d@%s", m.ServerUserID, domain)
 					if c, ok := a.meta.UsersByServerID[m.ServerUserID]; ok && bareJID(c.UserKey) != "" {
@@ -3006,6 +3149,10 @@ func (a *App) InviteToGroupChat(req InviteGroupRequest) (SendResult, error) {
 	}
 	a.mu.Unlock()
 
+	if len(persistedMembers) > 0 {
+		replaceOMDBChatRoomMembers(profDir, rk, persistedMembers)
+	}
+
 	if len(ownersForm) > 0 || len(membersForm) > 0 {
 		_ = a.withXMPPRetry(6*time.Second, func(client *XMPPClient) error {
 			return client.SendChatRoomForm(rk, roomNameForForm, ownersForm, adminsForm, membersForm, adminOnlyForForm, allowLeaveForForm)
@@ -3031,6 +3178,7 @@ func (a *App) RenameGroupChat(roomKey, newName string) (SendResult, error) {
 		return SendResult{OK: false, Detail: "Group name cannot be empty"}, fmt.Errorf("empty group name")
 	}
 	a.mu.Lock()
+	profDir := a.profileDir
 	domain := jidDomain(a.auth.MyJID)
 	if domain == "" {
 		domain = "a"
@@ -3091,6 +3239,7 @@ func (a *App) RenameGroupChat(roomKey, newName string) (SendResult, error) {
 	}); err != nil {
 		return SendResult{OK: false, Detail: err.Error()}, err
 	}
+	updateOMDBChatRoomName(profDir, rk, cleanName)
 	if a.ctx != nil && len(roomsCopy) > 0 {
 		runtime.EventsEmit(a.ctx, "om:directory", map[string]any{
 			"contacts":  contactsCopy,
@@ -3124,20 +3273,31 @@ func (a *App) RemoveGroupChatMember(roomKey string, serverUserID int64, displayN
 		return SendResult{OK: false, Detail: err.Error()}, err
 	}
 	a.mu.Lock()
+	profDir := a.profileDir
 	var contactsCopy []Contact
 	var roomsCopy []Chatroom
+	var removedUID int64
+	var removedRoomID int64
+	var remainingMembers []ChatroomMember
+	matchedRoom := false
 	if a.meta != nil {
 		for i := range a.meta.Chatrooms {
 			r := &a.meta.Chatrooms[i]
 			if strings.EqualFold(bareJID(r.Key), rk) || strings.EqualFold(bareJID(r.NewKey), rk) {
+				matchedRoom = true
+				removedRoomID = r.ChatroomID
 				filtered := r.Members[:0]
 				for _, m := range r.Members {
 					if (serverUserID > 0 && m.ServerUserID == serverUserID) || strings.EqualFold(m.DisplayName, nick) {
+						if removedUID == 0 && m.ServerUserID > 0 {
+							removedUID = m.ServerUserID
+						}
 						continue
 					}
 					filtered = append(filtered, m)
 				}
 				r.Members = filtered
+				remainingMembers = append([]ChatroomMember(nil), filtered...)
 				if r.Key != "" {
 					a.meta.RoomsByKey[r.Key] = *r
 				}
@@ -3151,6 +3311,13 @@ func (a *App) RemoveGroupChatMember(roomKey string, serverUserID int64, displayN
 		roomsCopy = append([]Chatroom{}, a.meta.Chatrooms...)
 	}
 	a.mu.Unlock()
+	if removedUID > 0 {
+		deleteOMDBChatRoomMember(profDir, removedRoomID, rk, removedUID)
+	} else if serverUserID > 0 {
+		deleteOMDBChatRoomMember(profDir, removedRoomID, rk, serverUserID)
+	} else if matchedRoom {
+		replaceOMDBChatRoomMembers(profDir, rk, remainingMembers)
+	}
 	if a.ctx != nil && len(roomsCopy) > 0 {
 		runtime.EventsEmit(a.ctx, "om:directory", map[string]any{
 			"contacts":  contactsCopy,
@@ -3464,7 +3631,7 @@ func (a *App) handleXMPPPresence(ev XMPPPresenceEvent) {
 				fmt.Sprintf("%d@a", c.ServerUserID) == strings.ToLower(evBare) {
 				matched = true
 				c.Status = ev.Status
-				if ev.StatusText != "" || pk == "" {
+				if ev.StatusText != "" || (pk == "" && !strings.EqualFold(ev.Status, "Offline")) {
 					if c.PersonalMessage != ev.StatusText {
 						uid := c.ServerUserID
 						if uid == 0 {
@@ -3647,9 +3814,10 @@ func (a *App) handleXMPPReceipt(ev XMPPReceiptEvent) {
 			break
 		}
 	}
+	totalMsgs := len(a.messages)
 	a.mu.Unlock()
 	if !matched {
-		logFileRxLine("RECEIPT-NOMATCH id=%s total=%d", evID, len(a.messages))
+		logFileRxLine("RECEIPT-NOMATCH id=%s total=%d", evID, totalMsgs)
 	}
 
 	if a.ctx != nil {
@@ -3663,9 +3831,9 @@ func (a *App) handleXMPPReceipt(ev XMPPReceiptEvent) {
 	}
 }
 
-func (a *App) handleXMPPDisconnect(err error) {
+func (a *App) handleXMPPDisconnect(client *XMPPClient, err error) {
 	a.mu.Lock()
-	if a.xmpp == nil {
+	if a.xmpp == nil || (client != nil && a.xmpp != client) {
 		a.mu.Unlock()
 		return
 	}
@@ -3692,7 +3860,17 @@ func (a *App) handleXMPPDisconnect(err error) {
 }
 
 func (a *App) reconnectLoop() {
-	delays := []time.Duration{1 * time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 15 * time.Second, 25 * time.Second}
+	defer func() {
+		a.mu.Lock()
+		a.reconnecting = false
+		a.mu.Unlock()
+	}()
+	a.mu.RLock()
+	delays := a.reconnectDelays
+	a.mu.RUnlock()
+	if len(delays) == 0 {
+		delays = []time.Duration{1 * time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 15 * time.Second, 25 * time.Second}
+	}
 	for attempt := 0; ; attempt++ {
 		wait := delays[len(delays)-1]
 		if attempt < len(delays) {
@@ -3708,12 +3886,11 @@ func (a *App) reconnectLoop() {
 		host, port, user, pass, rem := a.auth.Host, a.auth.Port, a.auth.Username, a.lastPassword, a.auth.Remember
 		a.mu.RUnlock()
 		if !shouldTry {
-			a.mu.Lock()
-			a.reconnecting = false
-			a.mu.Unlock()
 			return
 		}
-		if _, err := a.Login(host, port, user, pass, rem); err == nil {
+		if _, err := a.loginInternal(host, port, user, pass, rem, true); err == nil {
+			return
+		} else if isPermanentAuthError(err) {
 			return
 		}
 	}
@@ -3998,12 +4175,15 @@ func (a *App) SyncBacklog(days int) error {
 		}
 	}
 	a.mu.RUnlock()
-	// Server-side history sync is enabled by login Detail[31] (saveLogOnServer).
-	if client == nil || !connected || !client.saveLogOnServer {
+	// Always invoke RequestBacklogSync when connected: when saveLogOnServer is
+	// false it pulls the server offline queue (offline='1').
+	if client == nil || !connected {
 		return nil
 	}
-	_ = client.RequestStarredSync(lastStarID, lastStarUTC)
-	a.requestReadStateSync(client)
+	if client.saveLogOnServer {
+		_ = client.RequestStarredSync(lastStarID, lastStarUTC)
+		a.requestReadStateSync(client)
+	}
 	// Request the recent window without a cursor: using the newest local
 	// message as tdt would hide older server rows from fresh or incomplete
 	// profiles. Duplicates are merged by MessageID on arrival.
@@ -4444,15 +4624,16 @@ func (a *App) SendMessage(req SendRequest) (SendResult, error) {
 	if err != nil {
 		if authed && hasPass && isTransientXMPPErr(err) {
 			a.enqueueOutboxMessage(QueuedMessage{
-				Username:   username,
-				MessageID:  msgID,
-				ToJID:      toJID,
-				TargetName: req.TargetName,
-				Body:       wireBody,
-				ReplyToID:  req.ReplyToID,
-				IsRoom:     isRoom,
-				NeedAck:    req.NeedAck,
-				CreatedAt:  time.Now().Unix(),
+				Username:    username,
+				MessageID:   msgID,
+				ToJID:       toJID,
+				TargetName:  req.TargetName,
+				Body:        wireBody,
+				ReplyToID:   req.ReplyToID,
+				IsRoom:      isRoom,
+				NeedAck:     req.NeedAck,
+				AtNotifyIDs: atNotifyIDs,
+				CreatedAt:   time.Now().Unix(),
 			})
 			a.recordOutgoingWithState(toJID, req.TargetName, wireBody, msgID, req.ReplyToID, isRoom, selfName, req.NeedAck, false)
 			a.TriggerReconnect()
@@ -5533,24 +5714,40 @@ func (a *App) MarkMessagesRead(targetKey, targetName string, isRoom bool, msgIDs
 		}
 	}
 	if len(acked) > 0 {
+		const maxSentReadIDs = 5000
+		type readMark struct{ table, msgID string }
+		var marks []readMark
 		a.mu.Lock()
-		if a.sentReadIDs == nil || len(a.sentReadIDs) > 5000 {
+		if a.sentReadIDs == nil {
 			a.sentReadIDs = make(map[string]bool)
 		}
 		for id := range acked {
-			a.sentReadIDs[id] = true
+			if !a.sentReadIDs[id] {
+				a.sentReadIDs[id] = true
+				a.sentReadOrder = append(a.sentReadOrder, id)
+			}
+		}
+		for len(a.sentReadOrder) > maxSentReadIDs {
+			oldest := a.sentReadOrder[0]
+			a.sentReadOrder = a.sentReadOrder[1:]
+			delete(a.sentReadIDs, oldest)
 		}
 		profDir := a.profileDir
 		username := a.auth.Username
 		for i := range a.messages {
 			if acked[a.messages[i].MessageID] && a.messages[i].IsUnread {
 				a.messages[i].IsUnread = false
-				tbl := a.messages[i].Table
-				id := a.messages[i].MessageID
-				go updateOMLogRead(profDir, username, tbl, id)
+				marks = append(marks, readMark{table: a.messages[i].Table, msgID: a.messages[i].MessageID})
 			}
 		}
 		a.mu.Unlock()
+		if len(marks) > 0 {
+			go func() {
+				for _, mk := range marks {
+					updateOMLogRead(profDir, username, mk.table, mk.msgID)
+				}
+			}()
+		}
 	}
 	return sent
 }
@@ -5661,8 +5858,9 @@ func (a *App) CloseApp() {
 	closeToTray := a.config.CloseToTray
 	a.mu.RUnlock()
 	if closeToTray {
+		wasMax := runtime.WindowIsMaximised(a.ctx)
 		a.mu.Lock()
-		a.wasMaximized = runtime.WindowIsMaximised(a.ctx)
+		a.wasMaximized = wasMax
 		a.mu.Unlock()
 		runtime.WindowHide(a.ctx)
 		return

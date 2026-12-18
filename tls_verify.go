@@ -21,12 +21,12 @@ var tlsPinMu sync.Mutex
 
 // newServerTLSConfig verifies the server certificate against the system or
 // custom CA roots when a chain exists, and otherwise pins the leaf certificate
-// fingerprint per profile (trust on first use). Verification runs in
-// VerifyPeerCertificate so self-signed outpost-server deployments work while
-// still rejecting a changed server certificate.
+// fingerprint per host inside the profile directory (trust on first use).
+// Verification runs in VerifyPeerCertificate so self-signed outpost-server
+// deployments work while still rejecting expired or changed certificates.
 func newServerTLSConfig(profileDir, serverName string) *tls.Config {
 	serverName = strings.TrimSpace(serverName)
-	return &tls.Config{
+	cfg := &tls.Config{
 		MinVersion: tls.VersionTLS12,
 		// Verification is implemented in VerifyPeerCertificate below.
 		InsecureSkipVerify: true,
@@ -34,6 +34,33 @@ func newServerTLSConfig(profileDir, serverName string) *tls.Config {
 			return verifyServerCertificate(profileDir, serverName, rawCerts)
 		},
 	}
+	if serverName != "" && net.ParseIP(strings.Trim(serverName, "[]")) == nil {
+		cfg.ServerName = serverName
+	}
+	return cfg
+}
+
+// tlsPinFilePath returns a per-host pin file path inside profileDir so connecting
+// to different servers with the same profile never collides on one pin file.
+func tlsPinFilePath(profileDir, serverName string) string {
+	host := strings.ToLower(strings.Trim(strings.TrimSpace(serverName), "[]"))
+	if host == "" {
+		return filepath.Join(profileDir, tlsPinFileName)
+	}
+	var safe strings.Builder
+	for _, r := range host {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '.' || r == '-' {
+			safe.WriteRune(r)
+		} else {
+			safe.WriteByte('_')
+		}
+	}
+	label := safe.String()
+	if len(label) > 48 {
+		label = label[:48]
+	}
+	h := sha256.Sum256([]byte(host))
+	return filepath.Join(profileDir, fmt.Sprintf("server-cert-%s-%s.sha256", label, hex.EncodeToString(h[:4])))
 }
 
 func verifyServerCertificate(profileDir, serverName string, rawCerts [][]byte) error {
@@ -43,6 +70,13 @@ func verifyServerCertificate(profileDir, serverName string, rawCerts [][]byte) e
 	leaf, err := x509.ParseCertificate(rawCerts[0])
 	if err != nil {
 		return fmt.Errorf("tls: parse server certificate: %w", err)
+	}
+	now := time.Now()
+	if now.Before(leaf.NotBefore) {
+		return fmt.Errorf("tls: server certificate is not yet valid (not before %s)", leaf.NotBefore.Format(time.RFC3339))
+	}
+	if now.After(leaf.NotAfter) {
+		return fmt.Errorf("tls: server certificate has expired (not after %s)", leaf.NotAfter.Format(time.RFC3339))
 	}
 	roots, customCA, err := tlsRootPool()
 	if err != nil {
@@ -78,7 +112,7 @@ func verifyServerCertificate(profileDir, serverName string, rawCerts [][]byte) e
 	}
 	tlsPinMu.Lock()
 	defer tlsPinMu.Unlock()
-	pinPath := filepath.Join(profileDir, tlsPinFileName)
+	pinPath := tlsPinFilePath(profileDir, serverName)
 	if data, err := os.ReadFile(pinPath); err == nil {
 		pinned := strings.ToLower(strings.TrimSpace(string(data)))
 		if pinned == fp {
@@ -88,15 +122,24 @@ func verifyServerCertificate(profileDir, serverName string, rawCerts [][]byte) e
 	} else if !os.IsNotExist(err) {
 		return fmt.Errorf("tls: read certificate pin: %w", err)
 	}
-	if err := os.MkdirAll(profileDir, 0o700); err != nil {
-		return fmt.Errorf("tls: create profile dir for pin: %w", err)
+	// Legacy fallback: honor an existing unscoped server-cert.sha256 pin if present,
+	// migrating it to the per-host pin path on match.
+	legacyPath := filepath.Join(profileDir, tlsPinFileName)
+	if !strings.EqualFold(pinPath, legacyPath) {
+		if data, err := os.ReadFile(legacyPath); err == nil {
+			pinned := strings.ToLower(strings.TrimSpace(string(data)))
+			if pinned != "" {
+				if pinned != fp {
+					return fmt.Errorf("tls: server certificate pin mismatch: pinned %s, got %s", pinned, fp)
+				}
+				_ = writeFileAtomic(pinPath, []byte(fp+"\n"), 0o600)
+				return nil
+			}
+		} else if !os.IsNotExist(err) {
+			return fmt.Errorf("tls: read legacy certificate pin: %w", err)
+		}
 	}
-	tmp := pinPath + ".tmp"
-	if err := os.WriteFile(tmp, []byte(fp+"\n"), 0o600); err != nil {
-		return fmt.Errorf("tls: write certificate pin: %w", err)
-	}
-	if err := os.Rename(tmp, pinPath); err != nil {
-		_ = os.Remove(tmp)
+	if err := writeFileAtomic(pinPath, []byte(fp+"\n"), 0o600); err != nil {
 		return fmt.Errorf("tls: store certificate pin: %w", err)
 	}
 	return nil

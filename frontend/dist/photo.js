@@ -9,6 +9,7 @@
   const view = { rot: 0, flipH: false, flipV: false, zoom: 1, pan: { x: 0, y: 0 } };
   const MAX_ZOOM = 6;
   let els = null;
+  let initialized = false;
 
   function find() {
     return {
@@ -71,7 +72,7 @@
   }
 
   function open(src, title) {
-    if (!els) init();
+    if (!initialized) init();
     if (!els || !els.img) return;
     els.img.onload = function () {
       view.nw = els.img.naturalWidth;
@@ -80,16 +81,22 @@
     };
     els.img.src = String(src || "");
     if (els.title) els.title.textContent = title || "Image Preview";
-    reset();
     els.backdrop.classList.remove("hidden");
+    reset();
   }
 
   function close() {
-    if (!els) init();
+    if (!initialized) init();
     if (els && els.backdrop) els.backdrop.classList.add("hidden");
     if (els && els.img) {
       els.img.onload = null;
       els.img.removeAttribute("src");
+      els.img.style.width = "";
+      els.img.style.height = "";
+      els.img.style.maxWidth = "";
+      els.img.style.maxHeight = "";
+      els.img.style.transform = "";
+      els.img.classList.remove("is-zoomed");
     }
   }
 
@@ -103,8 +110,10 @@
   }
 
   function init() {
+    if (initialized) return;
     els = find();
     if (!els.backdrop || !els.stage || !els.img) return;
+    initialized = true;
 
     const turn = (delta) => { view.rot += delta; view.pan = { x: 0, y: 0 }; apply(); };
     bind("lbRotL", () => turn(-90));
@@ -156,7 +165,13 @@
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       const k = e.key.toLowerCase();
       if (k === "r") { view.rot += e.shiftKey ? -90 : 90; view.pan = { x: 0, y: 0 }; apply(); }
-      else if (k === "escape") { close(); }
+      else if (k === "escape") {
+        const ctxMenu = document.getElementById("contextMenu");
+        if (ctxMenu && !ctxMenu.classList.contains("hidden")) return;
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        close();
+      }
       else if (k === "h") { view.flipH = !view.flipH; apply(); }
       else if (k === "v") { view.flipV = !view.flipV; apply(); }
       else if (k === "+" || k === "=") zoomTo(view.zoom * 1.25);

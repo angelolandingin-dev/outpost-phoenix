@@ -387,6 +387,20 @@ func extractICOFrame(ico []byte, desiredSize int) []byte {
 	return best
 }
 
+var (
+	appWinIconMu  sync.Mutex
+	appWinIconBig uintptr
+	appWinIconSm  uintptr
+	stdAppIconH   uintptr
+)
+
+func destroyOwnedIcon(h uintptr) {
+	if h == 0 || (stdAppIconH != 0 && h == stdAppIconH) {
+		return
+	}
+	procDestroyIcon.Call(h)
+}
+
 func createHIcon(desired int) uintptr {
 	frame := extractICOFrame(outpostICO, desired)
 	if len(frame) > 0 {
@@ -403,8 +417,11 @@ func createHIcon(desired int) uintptr {
 			return h
 		}
 	}
-	// Fallback to standard application icon
+	// Fallback to standard application icon (shared handle; do not DestroyIcon)
 	h, _, _ := procLoadIconW.Call(0, 32512)
+	if h != 0 && stdAppIconH == 0 {
+		stdAppIconH = h
+	}
 	return h
 }
 
@@ -575,7 +592,9 @@ func (tm *TrayManager) showCompactToastOnThread() {
 
 	rgn, _, _ := procCreateRoundRectRgn.Call(0, 0, uintptr(w+1), uintptr(h+1), uintptr(rad), uintptr(rad))
 	if rgn != 0 {
-		procSetWindowRgn.Call(th, rgn, 1)
+		if ok, _, _ := procSetWindowRgn.Call(th, rgn, 1); ok == 0 {
+			procDeleteObject.Call(rgn)
+		}
 	}
 	const hwndTopmost = ^uintptr(0)
 	procSetWindowPos.Call(th, hwndTopmost, uintptr(x), uintptr(y), uintptr(w), uintptr(h), swpNoActivate|swpShowWindow)
@@ -969,6 +988,8 @@ func (tm *TrayManager) Close() {
 	hwnd := tm.hwnd
 	hBig := tm.hIconBig
 	hSm := tm.hIconSm
+	tm.hIconBig = 0
+	tm.hIconSm = 0
 	tm.mu.Unlock()
 
 	if hwnd != 0 {
@@ -980,11 +1001,18 @@ func (tm *TrayManager) Close() {
 		procShellNotifyIconW.Call(nimDelete, uintptr(unsafe.Pointer(&nid)))
 		procPostMessageW.Call(hwnd, wmClose, 0, 0)
 	}
-	if hBig != 0 {
-		procDestroyIcon.Call(hBig)
+	destroyOwnedIcon(hBig)
+	destroyOwnedIcon(hSm)
+
+	appWinIconMu.Lock()
+	winBig, winSm := appWinIconBig, appWinIconSm
+	appWinIconBig, appWinIconSm = 0, 0
+	appWinIconMu.Unlock()
+	if winBig != hBig {
+		destroyOwnedIcon(winBig)
 	}
-	if hSm != 0 {
-		procDestroyIcon.Call(hSm)
+	if winSm != hSm {
+		destroyOwnedIcon(winSm)
 	}
 }
 
@@ -1459,6 +1487,10 @@ func (tm *TrayManager) SetDynamicIcon(windowTitle, theme, accentHex string) {
 	if tm != nil {
 		<-tm.ready
 		tm.mu.Lock()
+		if tm.closed || tm.hwnd == 0 {
+			tm.mu.Unlock()
+			return
+		}
 		trayHWND = tm.hwnd
 		toastHWND = tm.toastHwnd
 		tm.mu.Unlock()
@@ -1505,16 +1537,29 @@ func (tm *TrayManager) SetDynamicIcon(windowTitle, theme, accentHex string) {
 	}(hwnd, theme, accentHex)
 
 	if tm == nil {
+		if hwnd == 0 {
+			destroyOwnedIcon(hBig)
+			destroyOwnedIcon(hSm)
+			return
+		}
+		appWinIconMu.Lock()
+		oldWinBig, oldWinSm := appWinIconBig, appWinIconSm
+		appWinIconBig, appWinIconSm = hBig, hSm
+		appWinIconMu.Unlock()
+		if oldWinBig != hBig {
+			destroyOwnedIcon(oldWinBig)
+		}
+		if oldWinSm != hSm {
+			destroyOwnedIcon(oldWinSm)
+		}
 		return
 	}
 	tm.mu.Lock()
 	if tm.closed || tm.hwnd == 0 {
 		tm.mu.Unlock()
-		if hBig != 0 {
-			procDestroyIcon.Call(hBig)
-		}
-		if hSm != 0 {
-			procDestroyIcon.Call(hSm)
+		if hwnd == 0 {
+			destroyOwnedIcon(hBig)
+			destroyOwnedIcon(hSm)
 		}
 		return
 	}
@@ -1523,24 +1568,35 @@ func (tm *TrayManager) SetDynamicIcon(windowTitle, theme, accentHex string) {
 	tm.hIconSm = hSm
 	tm.theme = theme
 	tm.accent = accentHex
-	hwnd = tm.hwnd
+	trayH := tm.hwnd
 	tm.mu.Unlock()
 
 	if hSm != 0 {
 		nid := notifyIconDataW{
 			cbSize: uint32(unsafe.Sizeof(notifyIconDataW{})),
-			hWnd:   hwnd,
+			hWnd:   trayH,
 			uID:    1,
 			uFlags: nifIcon,
 			hIcon:  hSm,
 		}
 		procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
 	}
-	if oldBig != 0 && oldBig != hBig {
-		procDestroyIcon.Call(oldBig)
+	// Release any earlier standalone icons set by ApplyAppWindowIcon.
+	appWinIconMu.Lock()
+	oldWinBig, oldWinSm := appWinIconBig, appWinIconSm
+	appWinIconBig, appWinIconSm = 0, 0
+	appWinIconMu.Unlock()
+	if oldBig != hBig {
+		destroyOwnedIcon(oldBig)
 	}
-	if oldSm != 0 && oldSm != hSm {
-		procDestroyIcon.Call(oldSm)
+	if oldSm != hSm {
+		destroyOwnedIcon(oldSm)
+	}
+	if oldWinBig != hBig && oldWinBig != oldBig {
+		destroyOwnedIcon(oldWinBig)
+	}
+	if oldWinSm != hSm && oldWinSm != oldSm {
+		destroyOwnedIcon(oldWinSm)
 	}
 }
 
@@ -1613,11 +1669,23 @@ func ApplyAppWindowIcon(windowTitle string) {
 	if hwnd == 0 {
 		return
 	}
-	if hBig := createHIcon(32); hBig != 0 {
+	hBig := createHIcon(32)
+	hSm := createHIcon(16)
+	if hBig != 0 {
 		procSendMessageW.Call(hwnd, wmSetIcon, iconBig, hBig)
 	}
-	if hSm := createHIcon(16); hSm != 0 {
+	if hSm != 0 {
 		procSendMessageW.Call(hwnd, wmSetIcon, iconSmall, hSm)
+	}
+	appWinIconMu.Lock()
+	oldBig, oldSm := appWinIconBig, appWinIconSm
+	appWinIconBig, appWinIconSm = hBig, hSm
+	appWinIconMu.Unlock()
+	if oldBig != hBig {
+		destroyOwnedIcon(oldBig)
+	}
+	if oldSm != hSm {
+		destroyOwnedIcon(oldSm)
 	}
 }
 
