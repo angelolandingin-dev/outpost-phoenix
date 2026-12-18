@@ -4989,8 +4989,8 @@
 
     const recentKeys = Array.isArray(state.config.recentConvos) ? state.config.recentConvos : [];
     if (!recentKeys.length) {
-      bar.classList.add("hidden");
       listEl.innerHTML = "";
+      if (clearBtn) clearBtn.classList.add("hidden");
       return;
     }
 
@@ -5016,12 +5016,11 @@
     }
 
     if (!items.length) {
-      bar.classList.add("hidden");
       listEl.innerHTML = "";
+      if (clearBtn) clearBtn.classList.add("hidden");
       return;
     }
 
-    bar.classList.remove("hidden");
     if (clearBtn) clearBtn.classList.toggle("hidden", items.length < 3);
 
     listEl.innerHTML = items
