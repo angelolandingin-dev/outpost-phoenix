@@ -1245,7 +1245,7 @@ func (a *App) handleXMPPMessage(msg Message) {
 		}
 		return
 	}
-	a.messages = append(a.messages, msg)
+	a.messages = insertMessageChronologically(a.messages, msg)
 	a.status.MessageCount = len(a.messages)
 	a.status.LastSync = time.Now().Format("15:04:05")
 	statusCopy := a.status
@@ -1259,6 +1259,24 @@ func (a *App) handleXMPPMessage(msg Message) {
 		runtime.EventsEmit(a.ctx, "om:message", msg)
 		runtime.EventsEmit(a.ctx, "om:status", statusCopy)
 	}
+}
+
+func messageOrderKey(m Message) string {
+	return strings.TrimSpace(m.Date) + " " + strings.TrimSpace(m.Time)
+}
+
+// insertMessageChronologically places msg by local date/time; backfilled
+// server history can be older than rows already in memory.
+func insertMessageChronologically(msgs []Message, msg Message) []Message {
+	key := messageOrderKey(msg)
+	idx := len(msgs)
+	for idx > 0 && messageOrderKey(msgs[idx-1]) > key {
+		idx--
+	}
+	msgs = append(msgs, Message{})
+	copy(msgs[idx+1:], msgs[idx:])
+	msgs[idx] = msg
+	return msgs
 }
 
 func (a *App) handleXMPPReaction(ev XMPPReactionEvent) {
@@ -3831,17 +3849,7 @@ func (a *App) SyncBacklog(days int) error {
 	a.mu.RLock()
 	client := a.xmpp
 	connected := a.status.Connected
-	var lastMsgID, lastUTC, lastStarID, lastStarUTC string
-	for i := len(a.messages) - 1; i >= 0; i-- {
-		m := a.messages[i]
-		if strings.TrimSpace(m.MessageID) != "" {
-			lastMsgID = strings.TrimSpace(m.MessageID)
-			if parsed, err := time.ParseInLocation("2006-01-02 15:04:05", m.Date+" "+m.Time, time.Local); err == nil {
-				lastUTC = parsed.UTC().Format("2006-01-02 15:04:05")
-			}
-			break
-		}
-	}
+	var lastStarID, lastStarUTC string
 	for i := len(a.messages) - 1; i >= 0; i-- {
 		m := a.messages[i]
 		if m.IsStarred && strings.TrimSpace(m.MessageID) != "" {
@@ -3859,7 +3867,10 @@ func (a *App) SyncBacklog(days int) error {
 	}
 	_ = client.RequestStarredSync(lastStarID, lastStarUTC)
 	a.requestReadStateSync(client)
-	return client.RequestBacklogSync(lastMsgID, lastUTC, days)
+	// Request the recent window without a cursor: using the newest local
+	// message as tdt would hide older server rows from fresh or incomplete
+	// profiles. Duplicates are merged by MessageID on arrival.
+	return client.RequestBacklogSync("", "", days)
 }
 
 func pruneStarredKeys(keys []string) []string {

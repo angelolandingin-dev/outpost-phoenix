@@ -1797,7 +1797,7 @@ func fetchMonthsMessages(profileDir string, meta *MetadataCache, monthCount int)
 		for i := len(selected) - 1; i >= 0; i-- {
 			tbl := selected[i]
 			colsSQL := buildSelectMessageCols(db, tbl)
-			query := fmt.Sprintf(`SELECT %s FROM "%s" ORDER BY log_id ASC`, colsSQL, tbl)
+			query := fmt.Sprintf(`SELECT %s FROM "%s" ORDER BY COALESCE(created_date, '') ASC, COALESCE(created_time, '') ASC, log_id ASC`, colsSQL, tbl)
 			rows, qErr := db.Query(query)
 			if qErr != nil {
 				continue
