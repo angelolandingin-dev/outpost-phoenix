@@ -485,6 +485,15 @@ func TestEmptyRoomListSyncClearsRemovedRooms(t *testing.T) {
 	if len(a.meta.Chatrooms) != 0 {
 		t.Fatalf("empty cmd44 left %d rooms, want 0", len(a.meta.Chatrooms))
 	}
+	var dbRooms int
+	if err := withOMDB(prof, func(db *sql.DB) error {
+		return db.QueryRow(`SELECT COUNT(*) FROM om_chatroom WHERE chatroom_key = ?`, room).Scan(&dbRooms)
+	}); err != nil {
+		t.Fatalf("check om_chatroom: %v", err)
+	}
+	if dbRooms != 0 {
+		t.Fatalf("om_chatroom still has %d rows for %s, want 0", dbRooms, room)
+	}
 }
 
 func TestPhotoKeyBroadcastZipCapsImageDimsAndPresence(t *testing.T) {
