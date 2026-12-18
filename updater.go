@@ -362,6 +362,56 @@ func cleanupOldBinary() {
 	}()
 }
 
+func parseSHA256Sums(raw, assetFile string) (string, error) {
+	want := strings.ToLower(filepath.Base(strings.TrimPrefix(strings.TrimSpace(assetFile), "*")))
+	if want == "" {
+		return "", errors.New("missing update asset filename")
+	}
+	for _, line := range strings.Split(raw, "\n") {
+		fields := strings.Fields(strings.TrimSpace(line))
+		if len(fields) < 2 {
+			continue
+		}
+		name := strings.ToLower(filepath.Base(strings.TrimPrefix(fields[1], "*")))
+		if name != want {
+			continue
+		}
+		sum := strings.ToLower(strings.TrimSpace(fields[0]))
+		if len(sum) != 64 {
+			return "", errors.New("invalid SHA-256 value in checksum manifest")
+		}
+		if _, err := hex.DecodeString(sum); err != nil {
+			return "", errors.New("invalid SHA-256 value in checksum manifest")
+		}
+		return sum, nil
+	}
+	return "", fmt.Errorf("checksum manifest does not list %s", want)
+}
+
+func fetchReleaseSHA256Sums(ctx context.Context, client *http.Client, sumsURL, assetFile string) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	sReq, err := http.NewRequestWithContext(ctx, http.MethodGet, sumsURL, nil)
+	if err != nil {
+		return "", err
+	}
+	sReq.Header.Set("User-Agent", fmt.Sprintf("OutpostPhoenix/%s", AppVersion))
+	sResp, err := client.Do(sReq)
+	if err != nil {
+		return "", fmt.Errorf("fetch checksum manifest: %w", err)
+	}
+	defer sResp.Body.Close()
+	if sResp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("fetch checksum manifest: HTTP %d", sResp.StatusCode)
+	}
+	rawSums, err := io.ReadAll(io.LimitReader(sResp.Body, 64*1024))
+	if err != nil {
+		return "", fmt.Errorf("read checksum manifest: %w", err)
+	}
+	return parseSHA256Sums(string(rawSums), assetFile)
+}
+
 func downloadAndApplyUpdate(ctx context.Context, downloadURL string, beforeExit func()) error {
 	if !strings.HasPrefix(downloadURL, "https://github.com/") &&
 		!strings.HasPrefix(downloadURL, "https://objects.githubusercontent.com/") {
@@ -453,32 +503,23 @@ func downloadAndApplyUpdate(ctx context.Context, downloadURL string, beforeExit 
 		return errors.New("downloaded file is not a valid Windows executable")
 	}
 
-	// Verify SHA-256 against release SHA256SUMS.txt when available
+	// Verify SHA-256 against the release's mandatory SHA256SUMS.txt manifest.
 	actualHash := hex.EncodeToString(hasher.Sum(nil))
-	if idx := strings.LastIndex(downloadURL, "/"); idx > 0 {
-		assetFile := downloadURL[idx+1:]
-		sumsURL := downloadURL[:idx+1] + "SHA256SUMS.txt"
-		if sReq, err := http.NewRequestWithContext(ctx, http.MethodGet, sumsURL, nil); err == nil {
-			sReq.Header.Set("User-Agent", fmt.Sprintf("OutpostPhoenix/%s", AppVersion))
-			if sResp, err := client.Do(sReq); err == nil {
-				if sResp.StatusCode == http.StatusOK {
-					if rawSums, err := io.ReadAll(io.LimitReader(sResp.Body, 32*1024)); err == nil {
-						for _, line := range strings.Split(string(rawSums), "\n") {
-							fields := strings.Fields(line)
-							if len(fields) >= 2 && strings.EqualFold(filepath.Base(fields[1]), assetFile) {
-								if !strings.EqualFold(fields[0], actualHash) {
-									_ = sResp.Body.Close()
-									_ = os.Remove(newPath)
-									return errors.New("update checksum verification failed")
-								}
-								break
-							}
-						}
-					}
-				}
-				_ = sResp.Body.Close()
-			}
-		}
+	idx := strings.LastIndex(downloadURL, "/")
+	if idx <= 0 || idx == len(downloadURL)-1 {
+		_ = os.Remove(newPath)
+		return errors.New("cannot verify update checksum: missing asset filename")
+	}
+	assetFile := downloadURL[idx+1:]
+	sumsURL := downloadURL[:idx+1] + "SHA256SUMS.txt"
+	expectedHash, err := fetchReleaseSHA256Sums(ctx, client, sumsURL, assetFile)
+	if err != nil {
+		_ = os.Remove(newPath)
+		return fmt.Errorf("update checksum verification failed: %w", err)
+	}
+	if !strings.EqualFold(expectedHash, actualHash) {
+		_ = os.Remove(newPath)
+		return errors.New("update checksum verification failed: SHA-256 mismatch")
 	}
 
 	if err := os.Remove(oldPath); err != nil && !os.IsNotExist(err) {
