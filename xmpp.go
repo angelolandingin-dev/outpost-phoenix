@@ -215,6 +215,7 @@ type XMPPClient struct {
 	myJID           string
 	selfName        string
 	selfDisplayName string
+	selfProfile     SelfProfile
 	profileDir      string
 	cb              XMPPCallbacks
 
@@ -740,10 +741,26 @@ func unescapeDetailField(s string) string {
 	return s
 }
 
+type SelfProfile struct {
+	DisplayName     string
+	GroupName       string
+	Email           string
+	Phone           string
+	PersonalMessage string
+	Title           string
+	PhotoKey        string
+}
+
 func (c *XMPPClient) SelfDisplayName() string {
 	c.roomsMu.Lock()
 	defer c.roomsMu.Unlock()
 	return c.selfDisplayName
+}
+
+func (c *XMPPClient) SelfProfile() SelfProfile {
+	c.roomsMu.Lock()
+	defer c.roomsMu.Unlock()
+	return c.selfProfile
 }
 
 // applyLoginSettings parses the SASL success settings string (official
@@ -759,14 +776,26 @@ func (c *XMPPClient) applyLoginSettings(details string) {
 		}
 		return ""
 	}
-	if dn := strings.TrimSpace(unescapeDetailField(at(4))); dn != "" {
-		c.roomsMu.Lock()
-		c.selfDisplayName = dn
+	prof := SelfProfile{
+		DisplayName:     strings.TrimSpace(unescapeDetailField(at(4))),
+		GroupName:       strings.TrimSpace(unescapeDetailField(at(5))),
+		Email:           strings.TrimSpace(unescapeDetailField(at(7))),
+		Phone:           strings.TrimSpace(unescapeDetailField(at(8))),
+		PersonalMessage: strings.TrimSpace(unescapeDetailField(at(9))),
+		Title:           strings.TrimSpace(unescapeDetailField(at(50))),
+		PhotoKey:        strings.TrimSpace(unescapeDetailField(at(64))),
+	}
+	c.roomsMu.Lock()
+	c.selfProfile = prof
+	if prof.DisplayName != "" {
+		c.selfDisplayName = prof.DisplayName
 		if c.selfName == "" || strings.EqualFold(c.selfName, c.username) {
-			c.selfName = dn
+			c.selfName = prof.DisplayName
 		}
-		c.roomsMu.Unlock()
-		upsertOMDBSetting(c.profileDir, "display_name", dn)
+	}
+	c.roomsMu.Unlock()
+	if prof.DisplayName != "" {
+		upsertOMDBSetting(c.profileDir, "display_name", prof.DisplayName)
 	}
 	c.displayMobileOnline = at(22) == "1"
 	if v := strings.TrimSpace(at(26)); v != "" {
@@ -778,7 +807,7 @@ func (c *XMPPClient) applyLoginSettings(details string) {
 	if n, err := strconv.ParseInt(strings.TrimSpace(at(37)), 10, 64); err == nil {
 		c.networkID = n
 	}
-	logFileRxLine("LOGINSETTINGS ver=%q display=%q saveLog=%v ipRange=%v displayMobile=%v nid=%d fields=%d", c.serverVersion, c.selfDisplayName, c.saveLogOnServer, c.ipRangeEnabled, c.displayMobileOnline, c.networkID, len(f))
+	logFileRxLine("LOGINSETTINGS ver=%q display=%q group=%q saveLog=%v ipRange=%v displayMobile=%v nid=%d fields=%d", c.serverVersion, c.selfDisplayName, prof.GroupName, c.saveLogOnServer, c.ipRangeEnabled, c.displayMobileOnline, c.networkID, len(f))
 }
 
 // AboveVersion mirrors official IsLatestServer (strict >, empty current = false).

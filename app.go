@@ -721,6 +721,9 @@ func (a *App) Login(host string, port int, username, password string, remember b
 	}
 	a.status.PersonalMessage = a.config.PersonalMessage
 	a.status.ServerAddr = fmt.Sprintf("%s:%d", host, port)
+	if a.meta != nil && len(a.meta.Contacts) > 0 {
+		a.applySelfProfileLocked(client)
+	}
 	monthCount := a.monthsToLoad
 	cfgCopy := a.config
 	authCopy := a.auth
@@ -843,6 +846,7 @@ func (a *App) Login(host string, port int, username, password string, remember b
 		if len(allMonths) > 0 {
 			a.status.ActiveTable = allMonths[0]
 		}
+		a.applySelfProfileLocked(client)
 		a.status.MessageCount = len(diskMsgs)
 		authCopy = a.auth
 		statusCopy = a.status
@@ -920,6 +924,67 @@ func (a *App) Logout() BootstrapData {
 		runtime.EventsEmit(a.ctx, "om:status", statusCopy)
 	}
 	return a.GetBootstrap()
+}
+
+func applySelfProfileToContact(c *Contact, prof SelfProfile) {
+	if c == nil {
+		return
+	}
+	if prof.DisplayName != "" {
+		c.DisplayName = prof.DisplayName
+	}
+	if prof.GroupName != "" {
+		c.GroupName = prof.GroupName
+	}
+	if prof.Email != "" {
+		c.Email = prof.Email
+	}
+	if prof.Phone != "" {
+		c.Phone = prof.Phone
+	}
+	if prof.Title != "" {
+		c.Title = prof.Title
+	}
+	if prof.PersonalMessage != "" && strings.TrimSpace(c.PersonalMessage) == "" {
+		c.PersonalMessage = prof.PersonalMessage
+	}
+	if prof.PhotoKey != "" && strings.TrimSpace(c.PhotoKey) == "" {
+		c.PhotoKey = prof.PhotoKey
+	}
+}
+
+func (a *App) applySelfProfileLocked(client *XMPPClient) {
+	if client == nil || a.meta == nil {
+		return
+	}
+	prof := client.SelfProfile()
+	if prof.GroupName == "" && prof.DisplayName == "" && prof.Email == "" && prof.Phone == "" && prof.Title == "" && prof.PhotoKey == "" {
+		return
+	}
+	myBare := bareJID(a.auth.MyJID)
+	if myBare == "" {
+		myBare = bareJID(client.myJID)
+	}
+	myUID, _ := strconv.ParseInt(jidLocalPart(myBare), 10, 64)
+	selfLower := strings.ToLower(strings.TrimSpace(a.status.SelfName))
+	if selfLower == "" {
+		selfLower = strings.ToLower(strings.TrimSpace(prof.DisplayName))
+	}
+	for i := range a.meta.Contacts {
+		c := &a.meta.Contacts[i]
+		if (myBare != "" && strings.EqualFold(bareJID(c.UserKey), myBare)) ||
+			(myUID > 0 && c.ServerUserID == myUID) ||
+			(selfLower != "" && strings.EqualFold(strings.TrimSpace(c.DisplayName), selfLower)) {
+			applySelfProfileToContact(c, prof)
+			if c.ServerUserID > 0 {
+				a.meta.UsersByServerID[c.ServerUserID] = *c
+			}
+			if k := strings.ToLower(strings.TrimSpace(c.DisplayName)); k != "" {
+				a.meta.UsersByName[k] = *c
+			}
+			return
+		}
+	}
 }
 
 func (a *App) handleXMPPRoster(items []Contact) {
@@ -1028,12 +1093,26 @@ func (a *App) handleXMPPRoster(items []Contact) {
 		}
 	}
 	a.meta.Contacts = merged
-	// Ensure self contact exists (even on machines without Output Messenger OM.db3) and sync personal message
+	// Ensure self contact exists (even on machines without Output Messenger OM.db3) and sync personal message + server profile fields
+	var selfProf SelfProfile
+	if a.xmpp != nil {
+		selfProf = a.xmpp.SelfProfile()
+	}
 	statusChanged := false
 	myBare := bareJID(a.auth.MyJID)
 	selfName := strings.TrimSpace(a.status.SelfName)
 	if selfName == "" {
 		selfName = strings.TrimSpace(a.auth.DisplayName)
+	}
+	if selfProf.DisplayName != "" && (selfName == "" || strings.EqualFold(selfName, a.auth.Username)) {
+		selfName = selfProf.DisplayName
+		if !strings.EqualFold(a.status.SelfName, selfName) {
+			a.status.SelfName = selfName
+			statusChanged = true
+		}
+		if !strings.EqualFold(a.auth.DisplayName, selfName) {
+			a.auth.DisplayName = selfName
+		}
 	}
 	selfLower := strings.ToLower(selfName)
 	foundSelf := false
@@ -1042,6 +1121,7 @@ func (a *App) handleXMPPRoster(items []Contact) {
 		if (myBare != "" && strings.EqualFold(bareJID(c.UserKey), myBare)) ||
 			(selfLower != "" && strings.EqualFold(strings.TrimSpace(c.DisplayName), selfLower)) {
 			foundSelf = true
+			applySelfProfileToContact(c, selfProf)
 			if dn := strings.TrimSpace(c.DisplayName); dn != "" {
 				selfName = dn
 				if !strings.EqualFold(a.status.SelfName, dn) {
@@ -1058,39 +1138,56 @@ func (a *App) handleXMPPRoster(items []Contact) {
 					statusChanged = true
 				}
 			}
+			if c.ServerUserID > 0 {
+				a.meta.UsersByServerID[c.ServerUserID] = *c
+			}
 			break
 		}
 	}
 	if !foundSelf && myBare != "" {
 		myUID, _ := strconv.ParseInt(jidLocalPart(myBare), 10, 64)
 		if selfName == "" || strings.EqualFold(selfName, a.auth.Username) {
-			if a.xmpp != nil {
-				if dn := strings.TrimSpace(a.xmpp.SelfDisplayName()); dn != "" {
-					selfName = dn
-					if !strings.EqualFold(a.status.SelfName, dn) {
-						a.status.SelfName = dn
-						statusChanged = true
-					}
-					if !strings.EqualFold(a.auth.DisplayName, dn) {
-						a.auth.DisplayName = dn
-					}
+			if dn := strings.TrimSpace(selfProf.DisplayName); dn != "" {
+				selfName = dn
+				if !strings.EqualFold(a.status.SelfName, dn) {
+					a.status.SelfName = dn
+					statusChanged = true
+				}
+				if !strings.EqualFold(a.auth.DisplayName, dn) {
+					a.auth.DisplayName = dn
 				}
 			}
 		}
 		if selfName == "" {
 			selfName = a.auth.Username
 		}
-		pk := a.meta.PhotoKeysByServerID[myUID]
+		pk := strings.TrimSpace(selfProf.PhotoKey)
+		if pk == "" {
+			pk = a.meta.PhotoKeysByServerID[myUID]
+		} else if myUID > 0 {
+			a.meta.PhotoKeysByServerID[myUID] = pk
+		}
+		pmsg := strings.TrimSpace(a.status.PersonalMessage)
+		if pmsg == "" {
+			pmsg = selfProf.PersonalMessage
+		}
 		selfC := Contact{
 			UserID:          myUID,
 			ServerUserID:    myUID,
 			UserKey:         myBare,
 			DisplayName:     selfName,
-			PersonalMessage: a.status.PersonalMessage,
+			GroupName:       selfProf.GroupName,
+			Email:           selfProf.Email,
+			Phone:           selfProf.Phone,
+			Title:           selfProf.Title,
+			PersonalMessage: pmsg,
 			Status:          a.status.MyStatus,
 			PhotoKey:        pk,
 			AvatarURL:       loadAvatarDataURL(pk, myUID),
 			IsActive:        true,
+		}
+		if myUID > 0 && pk != "" && selfC.AvatarURL == "" {
+			missingPhotoUIDs = append(missingPhotoUIDs, myUID)
 		}
 		merged = append(merged, selfC)
 		if myUID > 0 {
