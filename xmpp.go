@@ -177,9 +177,17 @@ type XMPPRoomConfigEvent struct {
 	MembersDisplay map[string]string
 }
 
+type XMPPBacklogPageEvent struct {
+	NextAfterID int64
+	HasMore     bool
+	LastMsgID   string
+	SyncLog     bool
+}
+
 type XMPPCallbacks struct {
 	OnRoster           func(contacts []Contact)
 	OnMessage          func(msg Message)
+	OnBacklogPage      func(ev XMPPBacklogPageEvent)
 	OnReaction         func(ev XMPPReactionEvent)
 	OnAck              func(ev XMPPAckEvent)
 	OnAckRequest       func(ev XMPPAckEvent)
@@ -1276,6 +1284,10 @@ type rawMessage struct {
 	RMType         string             `xml:"rmtype,attr"`
 	Matched        string             `xml:"matched,attr"`
 	LastSyncID     string             `xml:"lastsyncid,attr"`
+	LastMsgID      string             `xml:"lastmsgid,attr"`
+	NextAfterID    string             `xml:"next_after_id,attr"`
+	HasMore        string             `xml:"has_more,attr"`
+	SyncLog        string             `xml:"synclog,attr"`
 	Amid           string             `xml:"amid,attr"`
 	RSID           string             `xml:"rsid,attr"`
 	Body           string             `xml:"body"`
@@ -1932,6 +1944,15 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 	// delivered as normal message/star stanzas, so never turn the marker into
 	// a message (even if a server sends it with a chat-ish type or body).
 	if rm.Cmd == "61" {
+		if c.cb.OnBacklogPage != nil {
+			nextAfterID, _ := strconv.ParseInt(strings.TrimSpace(rm.NextAfterID), 10, 64)
+			c.cb.OnBacklogPage(XMPPBacklogPageEvent{
+				NextAfterID: nextAfterID,
+				HasMore:     rm.HasMore == "1" || strings.EqualFold(strings.TrimSpace(rm.HasMore), "true"),
+				LastMsgID:   strings.TrimSpace(rm.LastMsgID),
+				SyncLog:     rm.SyncLog == "1" || strings.EqualFold(strings.TrimSpace(rm.SyncLog), "true"),
+			})
+		}
 		return
 	}
 	// Read-state sync (official CAD dispatch is by cmd regardless of type):
@@ -3203,6 +3224,32 @@ func (c *XMPPClient) RequestBacklogSync(lastMsgID, lastUTC string, days int) err
 		attrs += ` os='win'`
 	} else {
 		// Server-side chat log storage is off: fetch the offline queue only.
+		attrs += ` offline='1'`
+	}
+	return c.sendRaw(fmt.Sprintf(`<message %s/>`, attrs))
+}
+
+// RequestBacklogPage requests a paginated non-destructive history/edit slice
+// from Outpost Server using monotonic after_id + tdt/mday + sync_edits='1'.
+func (c *XMPPClient) RequestBacklogPage(afterID int64, sinceUTC string, days int, syncEdits bool) error {
+	if days <= 0 {
+		days = 3
+	}
+	attrs := fmt.Sprintf(`type='custom' from='%s' mt='15' synclog='1'`, xmlEscape(c.myJID))
+	if c.saveLogOnServer {
+		if afterID > 0 {
+			attrs += fmt.Sprintf(` after_id='%d'`, afterID)
+		}
+		if s := strings.TrimSpace(sinceUTC); s != "" {
+			attrs += fmt.Sprintf(` tdt='%s'`, xmlEscape(s))
+		} else {
+			attrs += fmt.Sprintf(` mday='%d'`, days)
+		}
+		if syncEdits {
+			attrs += ` sync_edits='1'`
+		}
+		attrs += ` os='win'`
+	} else {
 		attrs += ` offline='1'`
 	}
 	return c.sendRaw(fmt.Sprintf(`<message %s/>`, attrs))
