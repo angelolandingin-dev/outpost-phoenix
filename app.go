@@ -93,6 +93,11 @@ type App struct {
 	livePresenceByUID  map[int64]XMPPPresenceEvent
 	livePresenceByBare map[string]XMPPPresenceEvent
 	outboxMu           sync.Mutex
+	backlogSyncMu      sync.Mutex
+	backlogSyncSince   string
+	backlogSyncDays    int
+	backlogSyncPages   int
+	backlogSyncStarted string
 	allowedPathsMu     sync.RWMutex
 	allowedPaths       map[string]struct{}
 }
@@ -241,7 +246,7 @@ func (a *App) flushOutbox() {
 		}
 		a.mu.Unlock()
 		if updatedMsg != nil {
-			go upsertOMLogMessage(profDir, user, *updatedMsg)
+			enqueueOMLogUpsert(profDir, user, *updatedMsg)
 		}
 		if a.ctx != nil {
 			runtime.EventsEmit(a.ctx, "om:receipt", map[string]any{
@@ -698,6 +703,7 @@ func (a *App) loginInternal(host string, port int, username, password string, re
 		OnRoomListSync:     a.handleRoomListSync,
 		OnRoomConfig:       a.handleRoomConfig,
 		OnReadSync:         a.handleXMPPReadSync,
+		OnBacklogPage:      a.handleXMPPBacklogPage,
 		OnDisconnected:     a.handleXMPPDisconnect,
 	})
 	if err != nil {
@@ -933,6 +939,10 @@ func (a *App) loginInternal(host string, port int, username, password string, re
 
 	go a.flushOutbox()
 	go a.joinKnownRooms(client)
+	// Drain offline/backlog pages immediately after connect without a 2-second delay.
+	go func() {
+		_ = a.SyncBacklog(30)
+	}()
 	go func() {
 		time.Sleep(2 * time.Second)
 		a.mu.RLock()
@@ -948,9 +958,6 @@ func (a *App) loginInternal(host string, port int, username, password string, re
 		}
 		a.mu.RUnlock()
 		repairProfileSmallThumbs()
-		repairOMLogCompatibility(prof, user, nameMap)
-		// Backlog sync can reinsert rows; repair again after it lands.
-		_ = a.SyncBacklog(3)
 		repairOMLogCompatibility(prof, user, nameMap)
 	}()
 
@@ -1442,7 +1449,7 @@ func (a *App) handleXMPPMessage(msg Message) {
 		profDir := a.profileDir
 		username := a.auth.Username
 		a.mu.Unlock()
-		go upsertOMLogMessage(profDir, username, mergedMsg)
+		enqueueOMLogUpsert(profDir, username, mergedMsg)
 		if a.ctx != nil {
 			runtime.EventsEmit(a.ctx, "om:message", mergedMsg)
 		}
@@ -1456,7 +1463,7 @@ func (a *App) handleXMPPMessage(msg Message) {
 	username := a.auth.Username
 	a.mu.Unlock()
 
-	go upsertOMLogMessage(profDir, username, msg)
+	enqueueOMLogUpsert(profDir, username, msg)
 
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "om:message", msg)
@@ -4159,10 +4166,43 @@ func (a *App) RefreshNow() BootstrapData {
 	return a.GetBootstrap()
 }
 
+type omLogUpsertJob struct {
+	profileDir string
+	username   string
+	msg        Message
+}
+
+var (
+	omLogQueueOnce sync.Once
+	omLogQueueCh   chan omLogUpsertJob
+)
+
+func enqueueOMLogUpsert(profileDir, username string, msg Message) {
+	omLogQueueOnce.Do(func() {
+		omLogQueueCh = make(chan omLogUpsertJob, 1024)
+		go func() {
+			for job := range omLogQueueCh {
+				upsertOMLogMessage(job.profileDir, job.username, job.msg)
+			}
+		}()
+	})
+	select {
+	case omLogQueueCh <- omLogUpsertJob{profileDir: profileDir, username: username, msg: msg}:
+	default:
+		go upsertOMLogMessage(profileDir, username, msg)
+	}
+}
+
+const maxBacklogSyncPages = 20
+
 func (a *App) SyncBacklog(days int) error {
+	if days <= 0 {
+		days = 30
+	}
 	a.mu.RLock()
 	client := a.xmpp
 	connected := a.status.Connected
+	profDir := a.profileDir
 	var lastStarID, lastStarUTC string
 	for i := len(a.messages) - 1; i >= 0; i-- {
 		m := a.messages[i]
@@ -4175,19 +4215,65 @@ func (a *App) SyncBacklog(days int) error {
 		}
 	}
 	a.mu.RUnlock()
-	// Always invoke RequestBacklogSync when connected: when saveLogOnServer is
-	// false it pulls the server offline queue (offline='1').
 	if client == nil || !connected {
 		return nil
 	}
-	if client.saveLogOnServer {
-		_ = client.RequestStarredSync(lastStarID, lastStarUTC)
-		a.requestReadStateSync(client)
+	if !client.saveLogOnServer {
+		return client.RequestBacklogSync("", "", days)
 	}
-	// Request the recent window without a cursor: using the newest local
-	// message as tdt would hide older server rows from fresh or incomplete
-	// profiles. Duplicates are merged by MessageID on arrival.
-	return client.RequestBacklogSync("", "", days)
+	_ = client.RequestStarredSync(lastStarID, lastStarUTC)
+	a.requestReadStateSync(client)
+
+	// Non-destructive cursor + modified_at sync: on reconnects, pull everything
+	// created or modified since the last completed sync (with a 60s skew cushion)
+	// and paginate through has_more='1' via after_id. On a fresh profile with no
+	// LastSyncUTC yet, backfill the requested day window in pages.
+	sinceUTC := ""
+	syncDays := days
+	if profDir != "" {
+		if saved := strings.TrimSpace(getOMDBSetting(profDir, "LastSyncUTC")); saved != "" {
+			if t, err := time.ParseInLocation("2006-01-02 15:04:05", saved, time.UTC); err == nil {
+				sinceUTC = t.Add(-60 * time.Second).Format("2006-01-02 15:04:05")
+			}
+		}
+	}
+	startedAt := time.Now().UTC().Format("2006-01-02 15:04:05")
+	a.backlogSyncMu.Lock()
+	a.backlogSyncSince = sinceUTC
+	a.backlogSyncDays = syncDays
+	a.backlogSyncPages = 1
+	a.backlogSyncStarted = startedAt
+	a.backlogSyncMu.Unlock()
+
+	return client.RequestBacklogPage(0, sinceUTC, syncDays, true)
+}
+
+func (a *App) handleXMPPBacklogPage(ev XMPPBacklogPageEvent) {
+	if !ev.SyncLog {
+		return
+	}
+	a.mu.RLock()
+	client := a.xmpp
+	connected := a.status.Connected
+	profDir := a.profileDir
+	a.mu.RUnlock()
+
+	a.backlogSyncMu.Lock()
+	sinceUTC := a.backlogSyncSince
+	syncDays := a.backlogSyncDays
+	startedAt := a.backlogSyncStarted
+	if ev.HasMore && ev.NextAfterID > 0 && a.backlogSyncPages < maxBacklogSyncPages && client != nil && connected {
+		a.backlogSyncPages++
+		a.backlogSyncMu.Unlock()
+		_ = client.RequestBacklogPage(ev.NextAfterID, sinceUTC, syncDays, true)
+		return
+	}
+	a.backlogSyncStarted = ""
+	a.backlogSyncMu.Unlock()
+
+	if profDir != "" && startedAt != "" {
+		upsertOMDBSetting(profDir, "LastSyncUTC", startedAt)
+	}
 }
 
 func pruneStarredKeys(keys []string) []string {
