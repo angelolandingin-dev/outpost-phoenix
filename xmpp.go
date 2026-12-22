@@ -184,10 +184,18 @@ type XMPPBacklogPageEvent struct {
 	SyncLog     bool
 }
 
+type XMPPFileFetchServeEvent struct {
+	MsgID     string
+	Requester string
+	IsRoom    bool
+	RoomKey   string
+}
+
 type XMPPCallbacks struct {
 	OnRoster           func(contacts []Contact)
 	OnMessage          func(msg Message)
 	OnBacklogPage      func(ev XMPPBacklogPageEvent)
+	OnFileFetchServe   func(ev XMPPFileFetchServeEvent)
 	OnReaction         func(ev XMPPReactionEvent)
 	OnAck              func(ev XMPPAckEvent)
 	OnAckRequest       func(ev XMPPAckEvent)
@@ -1127,6 +1135,7 @@ type rawIQ struct {
 	DownloadProfile     string     `xml:"downloadprofile,attr"`
 	DownloadRoomProfile string     `xml:"downloadroomprofile,attr"`
 	Offline             string     `xml:"offline,attr"`
+	Recorded            string     `xml:"recorded,attr"`
 	SessionID           string     `xml:"sid,attr"`
 	Enc                 string     `xml:"enc,attr"`
 	EncKey              string     `xml:"enckey,attr"`
@@ -1203,6 +1212,12 @@ type rawQuery struct {
 	XMLName        xml.Name           `xml:"query"`
 	XMLNS          string             `xml:"xmlns,attr"`
 	SID            string             `xml:"sid,attr"`
+	Action         string             `xml:"action,attr"`
+	Status         string             `xml:"status,attr"`
+	MsgID          string             `xml:"msg_id,attr"`
+	Requester      string             `xml:"requester,attr"`
+	IsRoom         string             `xml:"is_room,attr"`
+	ChatroomKey    string             `xml:"chatroomkey,attr"`
 	Items          []rawRosterItem    `xml:"item"`
 	Features       []rawDiscoFeature  `xml:"feature"`
 	StreamHosts    []rawStreamHost    `xml:"streamhost"`
@@ -1276,6 +1291,10 @@ type rawMessage struct {
 	IsHTML         string             `xml:"ishtml,attr"`
 	FileAttr       string             `xml:"file,attr"`
 	FiAttr         string             `xml:"fi,attr"`
+	FName          string             `xml:"fname,attr"`
+	Size           string             `xml:"size,attr"`
+	Hash           string             `xml:"hash,attr"`
+	FDescription   string             `xml:"fdescription,attr"`
 	Offline        string             `xml:"offline,attr"`
 	GCKey          string             `xml:"gckey,attr"`
 	F              string             `xml:"f,attr"`
@@ -1754,6 +1773,20 @@ func (c *XMPPClient) handleIQ(iq rawIQ) {
 	}
 	if iq.Type == "set" && iq.Query != nil && iq.Query.XMLNS == "http://jabber.org/protocol/bytestreams" && iq.ID != "" {
 		go c.receiveBytestreamFile(iq)
+		return
+	}
+	if iq.Type == "set" && iq.Query != nil && iq.Query.XMLNS == "outpost:file-fetch" && strings.EqualFold(iq.Query.Action, "serve") {
+		if iq.ID != "" {
+			_ = c.sendRaw(fmt.Sprintf(`<iq type='result' id='%s' to='%s' from='%s'/>`, xmlEscape(iq.ID), xmlEscape(iq.From), xmlEscape(c.myJID)))
+		}
+		if c.cb.OnFileFetchServe != nil && strings.TrimSpace(iq.Query.MsgID) != "" && strings.TrimSpace(iq.Query.Requester) != "" {
+			go c.cb.OnFileFetchServe(XMPPFileFetchServeEvent{
+				MsgID:     strings.TrimSpace(iq.Query.MsgID),
+				Requester: strings.TrimSpace(iq.Query.Requester),
+				IsRoom:    iq.Query.IsRoom == "1" || strings.EqualFold(iq.Query.IsRoom, "true"),
+				RoomKey:   strings.TrimSpace(iq.Query.ChatroomKey),
+			})
+		}
 		return
 	}
 	if iq.Type == "get" && iq.ID != "" {
@@ -2490,6 +2523,9 @@ func (c *XMPPClient) handleMessage(rm rawMessage) {
 		IsOutgoing:        isOutgoing,
 		IsHTML:            rm.IsHTML == "1",
 		IsFile:            rm.FileAttr == "1" || rm.FiAttr == "1",
+		FileName:          strings.TrimSpace(rm.FName),
+		FileSize:          formatBytesLabel(strings.TrimSpace(rm.Size)),
+		FileDescription:   cleanFileDescription(rm.FDescription),
 		MessageID:         msgID,
 		ReplyMessageID:    replyID,
 		Message:           body,
@@ -3463,12 +3499,12 @@ func (c *XMPPClient) sendFileInternal(toJID, filePath, caption string, isRoom, n
 		targetCandidates = append(targetCandidates, bareTo)
 	}
 
-	extraIQ := ""
-	extraSI := ""
+	extraIQ := ` defer_offline='1'`
+	extraSI := ` defer_offline='1'`
 	if isRoom {
 		_ = c.EnsureJoinedRoom(toJID)
-		extraIQ = fmt.Sprintf(` chatroom='1' chatroomkey='%s'`, xmlEscape(toJID))
-		extraSI = fmt.Sprintf(` chatroom='1' chatroomkey='%s' indx='1'`, xmlEscape(toJID))
+		extraIQ += fmt.Sprintf(` chatroom='1' chatroomkey='%s'`, xmlEscape(toJID))
+		extraSI += fmt.Sprintf(` chatroom='1' chatroomkey='%s' indx='1'`, xmlEscape(toJID))
 	}
 	caption = strings.TrimSpace(caption)
 	descTag := ""
@@ -3540,6 +3576,13 @@ func (c *XMPPClient) sendFileInternal(toJID, filePath, caption string, isRoom, n
 	if lastSIOfferErr != nil {
 		logFileRxLine("SEND SI failed room=%v to=%s hash=%s sid=%s err=%v", isRoom, toJID, initHash, sid, lastSIOfferErr)
 		return "", lastSIOfferErr
+	}
+
+	// Outpost Server recorded the file metadata in chat history without disk spooling
+	// because recipient(s) are currently offline; skip uploading bytes to the relay.
+	if siResp.Recorded == "1" {
+		logFileRxLine("SEND SI recorded-deferred room=%v to=%s hash=%s sid=%s", isRoom, toJID, initHash, sid)
+		return initHash, nil
 	}
 
 	targetJID := acceptedTo
@@ -4777,6 +4820,142 @@ func (c *XMPPClient) SearchMessages(req ServerSearchRequest) ([]ServerSearchItem
 		})
 	}
 	return out, nil
+}
+
+func formatBytesLabel(raw string) string {
+	n, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	if err != nil || n <= 0 {
+		return raw
+	}
+	switch {
+	case n >= 1024*1024:
+		return fmt.Sprintf("%.1f MB", float64(n)/(1024*1024))
+	case n >= 1024:
+		return fmt.Sprintf("%.1f KB", float64(n)/1024)
+	default:
+		return fmt.Sprintf("%d B", n)
+	}
+}
+
+func (c *XMPPClient) RequestFileFetch(msgID string) (string, error) {
+	msgID = strings.TrimSpace(msgID)
+	if msgID == "" {
+		return "", errors.New("missing message ID")
+	}
+	id := "ff_" + generateHexID(4)
+	stanza := fmt.Sprintf(`<iq type='set' id='%s'><query xmlns='outpost:file-fetch' msg_id='%s'/></iq>`, xmlEscape(id), xmlEscape(msgID))
+	resp, err := c.sendIQAndWait(id, stanza, 6*time.Second)
+	if err != nil {
+		return "", err
+	}
+	if resp.Type == "error" {
+		return "", iqErrorMessage(resp, "file fetch request failed")
+	}
+	if resp.Query != nil && strings.TrimSpace(resp.Query.Status) != "" {
+		return strings.TrimSpace(resp.Query.Status), nil
+	}
+	return "requested", nil
+}
+
+// ServeFileForFetch streams an already-sent local file directly to a requesting
+// recipient over the existing SOCKS5 relay, preserving origMsgID as the SI hash
+// so the recipient merges FilePath into the existing history row in-place.
+func (c *XMPPClient) ServeFileForFetch(requesterFullJID, filePath, origMsgID string, isRoom bool, roomKey string) error {
+	info, err := os.Stat(filePath)
+	if err != nil || info.IsDir() {
+		return errors.New("local file unavailable")
+	}
+	c.streamMu.RLock()
+	streamerJID, streamHost, streamPort, streamSSL := c.streamerJID, c.streamHost, c.streamPort, c.streamSSL
+	c.streamMu.RUnlock()
+	if streamerJID == "" || streamPort == 0 {
+		c.discoverStreamHost()
+		c.streamMu.RLock()
+		streamerJID, streamHost, streamPort, streamSSL = c.streamerJID, c.streamHost, c.streamPort, c.streamSSL
+		c.streamMu.RUnlock()
+	}
+	if streamerJID == "" || streamPort == 0 {
+		return errors.New("server did not advertise a SOCKS5 file streamhost")
+	}
+
+	sid := "ft_" + generateHexID(8)
+	siID := "si_" + generateHexID(4)
+	fileName := filepath.Base(filePath)
+	fileSize := info.Size()
+	dt := time.Now().UTC().Format("2006-01-02 15:04:05")
+
+	extraIQ := ` fetch_serve='1'`
+	extraSI := ` fetch_serve='1'`
+	if isRoom && strings.TrimSpace(roomKey) != "" {
+		extraIQ += fmt.Sprintf(` chatroom='1' chatroomkey='%s'`, xmlEscape(roomKey))
+		extraSI += fmt.Sprintf(` chatroom='1' chatroomkey='%s' indx='1'`, xmlEscape(roomKey))
+	}
+
+	siStanza := fmt.Sprintf(
+		`<iq id='%s' type='set' to='%s' from='%s' hash='%s' messageid='%s' dt='%s' indx='1'%s>`+
+			`<si xmlns='http://jabber.org/protocol/si' id='%s' profile='http://jabber.org/protocol/si/profile/file-transfer' messageid='%s' dt='%s'%s>`+
+			`<file xmlns='http://jabber.org/protocol/si/profile/file-transfer' name='%s' orgname='%s' size='%d'><range/></file>`+
+			`<feature xmlns='http://jabber.org/protocol/feature-neg'><x xmlns='jabber:x:data' type='form'>`+
+			`<field var='stream-method' type='list-single'><option><value>http://jabber.org/protocol/bytestreams</value></option></field>`+
+			`</x></feature></si></iq>`,
+		xmlEscape(siID), xmlEscape(requesterFullJID), xmlEscape(c.myJID),
+		xmlEscape(origMsgID), xmlEscape(origMsgID), xmlEscape(dt), extraIQ,
+		xmlEscape(sid), xmlEscape(origMsgID), xmlEscape(dt), extraSI,
+		xmlEscape(fileName), xmlEscape(fileName), fileSize,
+	)
+	siResp, err := c.sendIQAndWait(siID, siStanza, 15*time.Second)
+	if err != nil || siResp.Type == "error" {
+		return fmt.Errorf("fetch serve SI rejected: %v", err)
+	}
+	targetJID := requesterFullJID
+	if strings.TrimSpace(siResp.From) != "" {
+		targetJID = strings.TrimSpace(siResp.From)
+	}
+
+	bsID := "bs_" + generateHexID(4)
+	bsStanza := fmt.Sprintf(
+		`<iq id='%s' type='set' to='%s' from='%s' enc='0'>`+
+			`<query xmlns='http://jabber.org/protocol/bytestreams' sid='%s'>`+
+			`<streamhost jid='%s' host='%s' port='%d'/>`+
+			`</query></iq>`,
+		xmlEscape(bsID), xmlEscape(targetJID), xmlEscape(c.myJID),
+		xmlEscape(sid), xmlEscape(streamerJID), xmlEscape(streamHost), streamPort,
+	)
+	bsResp, err := c.sendIQAndWait(bsID, bsStanza, 20*time.Second)
+	if err != nil || bsResp.Type == "error" {
+		return fmt.Errorf("fetch serve bytestream rejected: %v", err)
+	}
+
+	addr := net.JoinHostPort(streamHost, strconv.Itoa(streamPort))
+	var sock net.Conn
+	if streamSSL {
+		sock, err = dialServerTLS(c.profileDir, streamHost, addr, 10*time.Second)
+	} else {
+		sock, err = net.DialTimeout("tcp", addr, 10*time.Second)
+	}
+	if err != nil && streamHost != c.host && c.host != "" {
+		addr2 := net.JoinHostPort(c.host, strconv.Itoa(streamPort))
+		if streamSSL {
+			sock, err = dialServerTLS(c.profileDir, c.host, addr2, 10*time.Second)
+		} else {
+			sock, err = net.DialTimeout("tcp", addr2, 10*time.Second)
+		}
+	}
+	if err != nil {
+		return err
+	}
+	defer sock.Close()
+	_ = sock.SetDeadline(time.Now().Add(5 * time.Minute))
+	if err := socks5Connect(sock, origMsgID); err != nil {
+		return err
+	}
+	f, err := os.Open(filePath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = io.Copy(sock, f)
+	return err
 }
 
 func (c *XMPPClient) UnfurlURL(rawURL string) (LinkPreview, error) {

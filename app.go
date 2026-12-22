@@ -367,6 +367,33 @@ func (a *App) startup(ctx context.Context) {
 		runtime.WindowSetAlwaysOnTop(ctx, true)
 	}
 
+	// Native Wails file drop passes OS disk paths directly (no base64 IPC or 25 MB cap).
+	runtime.OnFileDrop(ctx, func(_ int, _ int, paths []string) {
+		if len(paths) == 0 {
+			return
+		}
+		var dropped []map[string]any
+		for _, p := range paths {
+			clean := filepath.Clean(strings.TrimSpace(p))
+			if clean == "" || isUNCPath(clean) {
+				continue
+			}
+			info, err := os.Stat(clean)
+			if err != nil || info.IsDir() || info.Size() == 0 {
+				continue
+			}
+			a.allowLocalPath(clean)
+			dropped = append(dropped, map[string]any{
+				"path": clean,
+				"name": filepath.Base(clean),
+				"size": info.Size(),
+			})
+		}
+		if len(dropped) > 0 && a.ctx != nil {
+			runtime.EventsEmit(a.ctx, "om:files-dropped", dropped)
+		}
+	})
+
 	// Load local history only when a saved account exists so unauthenticated
 	// startup never creates a stray Profiles\Default directory.
 	if strings.TrimSpace(a.config.Username) != "" {
@@ -733,6 +760,7 @@ func (a *App) loginInternal(host string, port int, username, password string, re
 		OnRoomConfig:       a.handleRoomConfig,
 		OnReadSync:         a.handleXMPPReadSync,
 		OnBacklogPage:      a.handleXMPPBacklogPage,
+		OnFileFetchServe:   a.handleXMPPFileFetchServe,
 		OnDisconnected:     a.handleXMPPDisconnect,
 	})
 	if err != nil {
@@ -5827,8 +5855,8 @@ func (a *App) SavePastedFile(fileName, dataBase64 string) (string, error) {
 	if len(raw) == 0 {
 		return "", fmt.Errorf("empty pasted file")
 	}
-	if len(raw) > 25*1024*1024 {
-		return "", fmt.Errorf("pasted file exceeds 25 MB limit")
+	if len(raw) > 100*1024*1024 {
+		return "", fmt.Errorf("pasted file exceeds 100 MB limit")
 	}
 	a.mu.RLock()
 	prof := a.profileDir
@@ -5844,6 +5872,46 @@ func (a *App) SavePastedFile(fileName, dataBase64 string) (string, error) {
 	}
 	a.allowLocalPath(outPath)
 	return outPath, nil
+}
+
+func (a *App) RequestFileFetch(msgID string) (string, error) {
+	a.mu.RLock()
+	client := a.xmpp
+	connected := a.status.Connected
+	a.mu.RUnlock()
+	if client == nil || !connected {
+		return "", fmt.Errorf("not connected")
+	}
+	return client.RequestFileFetch(msgID)
+}
+
+func (a *App) handleXMPPFileFetchServe(ev XMPPFileFetchServeEvent) {
+	msgID := strings.TrimSpace(ev.MsgID)
+	requester := strings.TrimSpace(ev.Requester)
+	if msgID == "" || requester == "" {
+		return
+	}
+	var filePath string
+	a.mu.RLock()
+	client := a.xmpp
+	for i := len(a.messages) - 1; i >= 0; i-- {
+		m := a.messages[i]
+		if strings.EqualFold(strings.TrimSpace(m.MessageID), msgID) && strings.TrimSpace(m.FilePath) != "" {
+			filePath = strings.TrimSpace(m.FilePath)
+			break
+		}
+	}
+	a.mu.RUnlock()
+	if client == nil || filePath == "" {
+		return
+	}
+	if !a.isAllowedLocalPath(filePath) {
+		return
+	}
+	if info, err := os.Stat(filePath); err != nil || info.IsDir() {
+		return
+	}
+	_ = client.ServeFileForFetch(requester, filePath, msgID, ev.IsRoom, ev.RoomKey)
 }
 
 func (a *App) MarkMessagesRead(targetKey, targetName string, isRoom bool, msgIDs []string) int {
