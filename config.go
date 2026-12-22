@@ -217,6 +217,9 @@ func normalizeConfig(cfg *AppConfig) {
 	if cfg.FontSize < 12 || cfg.FontSize > 18 {
 		cfg.FontSize = 14
 	}
+	if cfg.UIScale < 85 || cfg.UIScale > 120 {
+		cfg.UIScale = 100
+	}
 	if cfg.BubbleRadius < 6 || cfg.BubbleRadius > 22 {
 		cfg.BubbleRadius = 15
 	}
@@ -267,6 +270,41 @@ func normalizeConfig(cfg *AppConfig) {
 	}
 }
 
+// healZeroedDefaultBooleans repairs a config.json that was previously written
+// from a zero-initialized AppConfig{} (uiScale == 0 and every default-on toggle
+// false simultaneously, which cannot occur through the Settings UI where
+// uiScale is clamped to 85..120).
+func healZeroedDefaultBooleans(cfg *AppConfig) bool {
+	if cfg == nil || cfg.UIScale != 0 {
+		return false
+	}
+	if cfg.ShowAvatars || cfg.CloseToTray || cfg.DesktopNotifications ||
+		cfg.NotificationPreview || cfg.FlashTaskbar || cfg.PeopleOnlineOnly ||
+		cfg.SoundEnabled || cfg.BuzzAnimEnabled || cfg.BuzzBringToFront ||
+		cfg.ShowInlineImages || cfg.RenderMarkdown || cfg.EnterToSend ||
+		cfg.SendReadReceipts || cfg.SendTyping || cfg.AutoCheckUpdates {
+		return false
+	}
+	def := defaultConfig()
+	cfg.UIScale = def.UIScale
+	cfg.ShowAvatars = def.ShowAvatars
+	cfg.CloseToTray = def.CloseToTray
+	cfg.DesktopNotifications = def.DesktopNotifications
+	cfg.NotificationPreview = def.NotificationPreview
+	cfg.FlashTaskbar = def.FlashTaskbar
+	cfg.PeopleOnlineOnly = def.PeopleOnlineOnly
+	cfg.SoundEnabled = def.SoundEnabled
+	cfg.BuzzAnimEnabled = def.BuzzAnimEnabled
+	cfg.BuzzBringToFront = def.BuzzBringToFront
+	cfg.ShowInlineImages = def.ShowInlineImages
+	cfg.RenderMarkdown = def.RenderMarkdown
+	cfg.EnterToSend = def.EnterToSend
+	cfg.SendReadReceipts = def.SendReadReceipts
+	cfg.SendTyping = def.SendTyping
+	cfg.AutoCheckUpdates = def.AutoCheckUpdates
+	return true
+}
+
 func loadConfig() AppConfig {
 	cfg := defaultConfig()
 	data, err := os.ReadFile(configFilePath())
@@ -276,6 +314,7 @@ func loadConfig() AppConfig {
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return defaultConfig()
 	}
+	healed := healZeroedDefaultBooleans(&cfg)
 	needsReencrypt := false
 	if cfg.SavedPassword != "" {
 		rawStored := cfg.SavedPassword
@@ -290,7 +329,9 @@ func loadConfig() AppConfig {
 		}
 	}
 	normalizeConfig(&cfg)
-	if needsReencrypt && cfg.SavedPassword != "" {
+	if healed {
+		_ = saveConfigFile(cfg)
+	} else if needsReencrypt && cfg.SavedPassword != "" {
 		if encrypted, err := protectSecret(cfg.SavedPassword); err == nil && strings.HasPrefix(encrypted, dpapiPrefix) {
 			_ = saveConfigFile(cfg)
 		}
