@@ -5895,6 +5895,264 @@ func (a *App) DismissNotification() {
 	}
 }
 
+func (a *App) SetUnreadBadge(count int) {
+	a.mu.RLock()
+	tray := a.tray
+	a.mu.RUnlock()
+	if tray != nil {
+		tray.SetUnreadBadge(count)
+	}
+}
+
+type ExportConversationRequest struct {
+	ConvoKey string `json:"convoKey"`
+	Title    string `json:"title"`
+	Format   string `json:"format"` // "md" or "json"
+}
+
+type ExportConversationResult struct {
+	OK        bool   `json:"ok"`
+	Path      string `json:"path,omitempty"`
+	Count     int    `json:"count"`
+	Cancelled bool   `json:"cancelled,omitempty"`
+	Detail    string `json:"detail,omitempty"`
+}
+
+type exportedConversationMessage struct {
+	Date           string `json:"date"`
+	Time           string `json:"time"`
+	From           string `json:"from"`
+	To             string `json:"to"`
+	IsOutgoing     bool   `json:"isOutgoing"`
+	MessageID      string `json:"messageId"`
+	ReplyMessageID string `json:"replyMessageId,omitempty"`
+	Message        string `json:"message"`
+	IsFile         bool   `json:"isFile,omitempty"`
+	FileName       string `json:"fileName,omitempty"`
+	IsEdit         bool   `json:"isEdit,omitempty"`
+	IsStarred      bool   `json:"isStarred,omitempty"`
+	ReactedUsers   string `json:"reactedUsers,omitempty"`
+}
+
+type exportedConversationJSON struct {
+	Title      string                        `json:"title"`
+	ExportedAt string                        `json:"exportedAt"`
+	Count      int                           `json:"count"`
+	Messages   []exportedConversationMessage `json:"messages"`
+}
+
+func formatConversationExport(title, format string, msgs []Message) ([]byte, error) {
+	cleanTitle := strings.TrimSpace(title)
+	if cleanTitle == "" {
+		cleanTitle = "Conversation"
+	}
+	fmtLower := strings.ToLower(strings.TrimSpace(format))
+	exportedAt := time.Now().UTC().Format(time.RFC3339)
+
+	switch fmtLower {
+	case "md":
+		var b strings.Builder
+		b.WriteString("# ")
+		b.WriteString(cleanTitle)
+		b.WriteString("\n\nExported: ")
+		b.WriteString(exportedAt)
+		b.WriteString("\n")
+
+		currentDate := ""
+		for _, m := range msgs {
+			d := strings.TrimSpace(m.Date)
+			if d == "" {
+				d = "Unknown date"
+			}
+			if d != currentDate {
+				currentDate = d
+				b.WriteString("\n## ")
+				b.WriteString(currentDate)
+				b.WriteString("\n\n")
+			}
+
+			sender := strings.TrimSpace(m.From)
+			if sender == "" {
+				sender = "Unknown"
+			}
+			tm := strings.TrimSpace(m.Time)
+			if tm != "" {
+				fmt.Fprintf(&b, "**%s** (%s): ", sender, tm)
+			} else {
+				fmt.Fprintf(&b, "**%s**: ", sender)
+			}
+
+			var parts []string
+			if rid := strings.TrimSpace(m.ReplyMessageID); rid != "" {
+				parts = append(parts, fmt.Sprintf("[Reply to %s]", rid))
+			}
+			if m.IsFile {
+				fn := strings.TrimSpace(m.FileName)
+				if fn != "" {
+					parts = append(parts, fmt.Sprintf("[File: %s]", fn))
+				} else {
+					parts = append(parts, "[File]")
+				}
+			}
+			if body := strings.TrimSpace(m.Message); body != "" {
+				parts = append(parts, body)
+			}
+			b.WriteString(strings.Join(parts, " "))
+			b.WriteString("\n")
+		}
+		return []byte(b.String()), nil
+
+	case "json":
+		out := exportedConversationJSON{
+			Title:      cleanTitle,
+			ExportedAt: exportedAt,
+			Count:      len(msgs),
+			Messages:   make([]exportedConversationMessage, 0, len(msgs)),
+		}
+		for _, m := range msgs {
+			out.Messages = append(out.Messages, exportedConversationMessage{
+				Date:           m.Date,
+				Time:           m.Time,
+				From:           m.From,
+				To:             m.To,
+				IsOutgoing:     m.IsOutgoing,
+				MessageID:      m.MessageID,
+				ReplyMessageID: m.ReplyMessageID,
+				Message:        m.Message,
+				IsFile:         m.IsFile,
+				FileName:       m.FileName,
+				IsEdit:         m.IsEdit,
+				IsStarred:      m.IsStarred,
+				ReactedUsers:   m.ReactedUsers,
+			})
+		}
+		raw, err := json.MarshalIndent(out, "", "  ")
+		if err != nil {
+			return nil, err
+		}
+		return append(raw, '\n'), nil
+
+	default:
+		return nil, fmt.Errorf("unsupported export format %q", format)
+	}
+}
+
+func sanitizeExportFilename(title string) string {
+	s := strings.TrimSpace(title)
+	if s == "" {
+		return "conversation"
+	}
+	var b strings.Builder
+	prevDash := false
+	for _, r := range s {
+		if r < 32 || strings.ContainsRune(`<>:"/\|?*`, r) {
+			if !prevDash {
+				b.WriteByte('-')
+				prevDash = true
+			}
+			continue
+		}
+		if r == ' ' || r == '\t' {
+			if !prevDash {
+				b.WriteByte('-')
+				prevDash = true
+			}
+			continue
+		}
+		b.WriteRune(r)
+		prevDash = false
+	}
+	cleaned := strings.Trim(b.String(), "-. ")
+	if cleaned == "" {
+		return "conversation"
+	}
+	if utf8.RuneCountInString(cleaned) > 64 {
+		runes := []rune(cleaned)
+		cleaned = strings.TrimRight(string(runes[:64]), "-. ")
+	}
+	if cleaned == "" {
+		return "conversation"
+	}
+	return cleaned
+}
+
+func (a *App) ExportConversation(req ExportConversationRequest) (ExportConversationResult, error) {
+	convoKey := strings.TrimSpace(req.ConvoKey)
+	if convoKey == "" {
+		err := fmt.Errorf("conversation key is required")
+		return ExportConversationResult{OK: false, Detail: err.Error()}, err
+	}
+	format := strings.ToLower(strings.TrimSpace(req.Format))
+	if format == "" {
+		format = "md"
+	}
+	if format != "md" && format != "json" {
+		err := fmt.Errorf("unsupported export format %q", req.Format)
+		return ExportConversationResult{OK: false, Detail: err.Error()}, err
+	}
+	if a.ctx == nil {
+		err := fmt.Errorf("application window is not ready")
+		return ExportConversationResult{OK: false, Detail: err.Error()}, err
+	}
+
+	title := strings.TrimSpace(req.Title)
+	if title == "" {
+		title = convoKey
+	}
+
+	a.mu.RLock()
+	matched := make([]Message, 0, 64)
+	for _, m := range a.messages {
+		if strings.EqualFold(strings.TrimSpace(m.ConvoKey), convoKey) {
+			matched = append(matched, m)
+		}
+	}
+	a.mu.RUnlock()
+
+	sort.SliceStable(matched, func(i, j int) bool {
+		if matched[i].Date != matched[j].Date {
+			return matched[i].Date < matched[j].Date
+		}
+		if matched[i].Time != matched[j].Time {
+			return matched[i].Time < matched[j].Time
+		}
+		return matched[i].LogID < matched[j].LogID
+	})
+
+	var filters []runtime.FileFilter
+	if format == "json" {
+		filters = []runtime.FileFilter{{DisplayName: "JSON (*.json)", Pattern: "*.json"}}
+	} else {
+		filters = []runtime.FileFilter{{DisplayName: "Markdown (*.md)", Pattern: "*.md"}}
+	}
+	defaultName := fmt.Sprintf("%s-%s.%s", sanitizeExportFilename(title), time.Now().Format("2006-01-02"), format)
+	savePath, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
+		Title:           "Export Conversation",
+		DefaultFilename: defaultName,
+		Filters:         filters,
+	})
+	if err != nil {
+		return ExportConversationResult{OK: false, Detail: err.Error()}, err
+	}
+	savePath = strings.TrimSpace(savePath)
+	if savePath == "" {
+		return ExportConversationResult{OK: false, Cancelled: true}, nil
+	}
+
+	data, err := formatConversationExport(title, format, matched)
+	if err != nil {
+		return ExportConversationResult{OK: false, Detail: err.Error()}, err
+	}
+	if err := writeFileAtomic(savePath, data, 0o644); err != nil {
+		return ExportConversationResult{OK: false, Detail: err.Error()}, err
+	}
+	return ExportConversationResult{
+		OK:    true,
+		Path:  savePath,
+		Count: len(matched),
+	}, nil
+}
+
 func (a *App) NotifyUser(title, body string, urgent bool, convoKey string) {
 	a.mu.Lock()
 	tray := a.tray

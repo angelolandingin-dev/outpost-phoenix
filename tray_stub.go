@@ -11,6 +11,7 @@ func (tm *TrayManager) Notify(title, body string, urgent, compact bool) {}
 func (tm *TrayManager) DismissToast()                                             {}
 func (tm *TrayManager) SetTooltip(tip string)                                     {}
 func (tm *TrayManager) SetDynamicIcon(windowTitle, theme, accentHex string)       {}
+func (tm *TrayManager) SetUnreadBadge(count int)                                  {}
 func (tm *TrayManager) Close()                                                    {}
 func ApplyAppWindowIcon(windowTitle string)                                       {}
 func FlashAppWindow(windowTitle string, urgent bool)                              {}

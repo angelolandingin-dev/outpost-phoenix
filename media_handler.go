@@ -111,23 +111,39 @@ func isAllowedMediaExt(ext string) (string, bool) {
 		return "video/mp4", true
 	case ".webm":
 		return "video/webm", true
+	case ".mov":
+		return "video/quicktime", true
+	case ".mp3":
+		return "audio/mpeg", true
+	case ".wav":
+		return "audio/wav", true
+	case ".ogg":
+		return "audio/ogg", true
+	case ".m4a":
+		return "audio/mp4", true
+	case ".flac":
+		return "audio/flac", true
+	case ".opus":
+		return "audio/opus", true
+	case ".aac":
+		return "audio/aac", true
 	default:
 		return "", false
 	}
 }
 
-func isVideoMediaExt(ext string) bool {
+func isStreamableMediaExt(ext string) bool {
 	switch strings.ToLower(ext) {
-	case ".mp4", ".webm":
+	case ".mp4", ".webm", ".mov", ".mp3", ".wav", ".ogg", ".m4a", ".flac", ".opus", ".aac":
 		return true
 	default:
 		return false
 	}
 }
 
-// serveVideoMedia streams local MP4/WebM wallpapers with HTTP Range (206) support,
+// serveVideoMedia streams local video and audio files with HTTP Range (206) support,
 // clamping each partial response to videoRangeChunkBytes so Wails's Windows
-// WebView2 AssetServer response buffer stays small even for large videos.
+// WebView2 AssetServer response buffer stays small even for large media files.
 func serveVideoMedia(w http.ResponseWriter, r *http.Request, resolved, mime string, size int64) {
 	f, err := os.Open(resolved)
 	if err != nil {
@@ -307,9 +323,9 @@ func (a *App) localMediaHandler() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		isVideo := isVideoMediaExt(ext)
+		isStreamable := isStreamableMediaExt(ext)
 		maxBytes := int64(maxImageMediaBytes)
-		if isVideo {
+		if isStreamable {
 			maxBytes = int64(maxVideoMediaBytes)
 		}
 		info, err := os.Stat(resolved)
@@ -317,7 +333,7 @@ func (a *App) localMediaHandler() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		if isVideo {
+		if isStreamable {
 			serveVideoMedia(w, r, resolved, fallbackMime, info.Size())
 			return
 		}

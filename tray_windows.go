@@ -317,6 +317,9 @@ var (
 	procGetDpiForWindow        = modUser32.NewProc("GetDpiForWindow")
 	procFlashWindowEx          = modUser32.NewProc("FlashWindowEx")
 	procCreateIconFromResEx    = modUser32.NewProc("CreateIconFromResourceEx")
+	procCreateIconIndirect     = modUser32.NewProc("CreateIconIndirect")
+	procCreateDIBSection       = modGdi32.NewProc("CreateDIBSection")
+	procCreateBitmap           = modGdi32.NewProc("CreateBitmap")
 	procDestroyIcon            = modUser32.NewProc("DestroyIcon")
 	procLoadIconW              = modUser32.NewProc("LoadIconW")
 	procShellNotifyIconW       = modShell32.NewProc("Shell_NotifyIconW")
@@ -337,6 +340,7 @@ type TrayManager struct {
 	toastHwnd    uintptr
 	hIconBig     uintptr
 	hIconSm      uintptr
+	overlayIcon  uintptr
 	theme        string
 	accent       string
 	toastTitle   string
@@ -988,8 +992,10 @@ func (tm *TrayManager) Close() {
 	hwnd := tm.hwnd
 	hBig := tm.hIconBig
 	hSm := tm.hIconSm
+	hOverlay := tm.overlayIcon
 	tm.hIconBig = 0
 	tm.hIconSm = 0
+	tm.overlayIcon = 0
 	tm.mu.Unlock()
 
 	if hwnd != 0 {
@@ -1003,6 +1009,7 @@ func (tm *TrayManager) Close() {
 	}
 	destroyOwnedIcon(hBig)
 	destroyOwnedIcon(hSm)
+	destroyOwnedIcon(hOverlay)
 
 	appWinIconMu.Lock()
 	winBig, winSm := appWinIconBig, appWinIconSm
@@ -1657,6 +1664,315 @@ func refreshTaskbarButtonLocked(hwnd uintptr) {
 	syscall.SyscallN(tb.lpVtbl.AddTab, uintptr(unsafe.Pointer(tb)), hwnd)
 	if fg == hwnd {
 		syscall.SyscallN(tb.lpVtbl.ActivateTab, uintptr(unsafe.Pointer(tb)), hwnd)
+	}
+}
+
+type iTaskbarList3Vtbl struct {
+	QueryInterface        uintptr // 0
+	AddRef                uintptr // 1
+	Release               uintptr // 2
+	HrInit                uintptr // 3
+	AddTab                uintptr // 4
+	DeleteTab             uintptr // 5
+	ActivateTab           uintptr // 6
+	SetActiveAlt          uintptr // 7
+	MarkFullscreenWindow  uintptr // 8
+	SetProgressValue      uintptr // 9
+	SetProgressState      uintptr // 10
+	RegisterTab           uintptr // 11
+	UnregisterTab         uintptr // 12
+	SetTabOrder           uintptr // 13
+	SetTabActive          uintptr // 14
+	ThumbBarAddButtons    uintptr // 15
+	ThumbBarUpdateButtons uintptr // 16
+	ThumbBarSetImageList  uintptr // 17
+	SetOverlayIcon        uintptr // 18
+}
+
+type iTaskbarList3 struct {
+	lpVtbl *iTaskbarList3Vtbl
+}
+
+type bitmapInfoHeader struct {
+	biSize          uint32
+	biWidth         int32
+	biHeight        int32
+	biPlanes        uint16
+	biBitCount      uint16
+	biCompression   uint32
+	biSizeImage     uint32
+	biXPelsPerMeter int32
+	biYPelsPerMeter int32
+	biClrUsed       uint32
+	biClrImportant  uint32
+}
+
+type iconInfo struct {
+	fIcon    uint32
+	xHotspot uint32
+	yHotspot uint32
+	hbmMask  uintptr
+	hbmColor uintptr
+}
+
+var badgeDigits4x7 = map[byte][7]uint8{
+	'0': {0x6, 0x9, 0x9, 0x9, 0x9, 0x9, 0x6},
+	'1': {0x2, 0x6, 0x2, 0x2, 0x2, 0x2, 0x7},
+	'2': {0x6, 0x9, 0x1, 0x2, 0x4, 0x8, 0xF},
+	'3': {0x6, 0x9, 0x1, 0x6, 0x1, 0x9, 0x6},
+	'4': {0x1, 0x3, 0x5, 0x9, 0xF, 0x1, 0x1},
+	'5': {0xF, 0x8, 0xE, 0x1, 0x1, 0x9, 0x6},
+	'6': {0x6, 0x8, 0xE, 0x9, 0x9, 0x9, 0x6},
+	'7': {0xF, 0x1, 0x2, 0x2, 0x4, 0x4, 0x4},
+	'8': {0x6, 0x9, 0x9, 0x6, 0x9, 0x9, 0x6},
+	'9': {0x6, 0x9, 0x9, 0x7, 0x1, 0x1, 0x6},
+}
+
+var badgeDigits3x5 = map[byte][5]uint8{
+	'0': {0x7, 0x5, 0x5, 0x5, 0x7},
+	'1': {0x2, 0x6, 0x2, 0x2, 0x7},
+	'2': {0x7, 0x1, 0x7, 0x4, 0x7},
+	'3': {0x7, 0x1, 0x7, 0x1, 0x7},
+	'4': {0x5, 0x5, 0x7, 0x1, 0x1},
+	'5': {0x7, 0x4, 0x7, 0x1, 0x7},
+	'6': {0x7, 0x4, 0x7, 0x5, 0x7},
+	'7': {0x7, 0x1, 0x2, 0x2, 0x2},
+	'8': {0x7, 0x5, 0x7, 0x5, 0x7},
+	'9': {0x7, 0x5, 0x7, 0x1, 0x7},
+	'+': {0x0, 0x2, 0x7, 0x2, 0x0},
+}
+
+// renderUnreadBadgeBGRA renders a 16x16 32-bit premultiplied BGRA taskbar overlay
+// badge in #e04f38 with crisp white pixel digits for 1..99 or "99+".
+func renderUnreadBadgeBGRA(count int) []byte {
+	const size = 16
+	pix := make([]byte, size*size*4)
+	if count <= 0 {
+		return pix
+	}
+
+	const (
+		bgR = 0xE0
+		bgG = 0x4F
+		bgB = 0x38
+	)
+
+	label := "99+"
+	if count <= 99 {
+		label = strconv.Itoa(count)
+	}
+	usePill := len(label) >= 3
+
+	for y := 0; y < size; y++ {
+		for x := 0; x < size; x++ {
+			fx := float64(x) + 0.5 - 8.0
+			fy := float64(y) + 0.5 - 8.0
+			var dist float64
+			if usePill {
+				// Rounded pill spanning full width with slightly trimmed top/bottom
+				qx := math.Abs(fx) - 2.0
+				qy := math.Abs(fy) - 0.5
+				dist = math.Hypot(math.Max(qx, 0), math.Max(qy, 0)) + math.Min(math.Max(qx, qy), 0) - 5.8
+			} else {
+				dist = math.Hypot(fx, fy) - 7.4
+			}
+			alpha := 1.0 - smoothstepIcon(-0.6, 0.6, dist)
+			if alpha <= 0 {
+				continue
+			}
+			a := uint8(math.Round(alpha * 255.0))
+			off := (y*size + x) * 4
+			pix[off+0] = uint8(math.Round(float64(bgB) * alpha))
+			pix[off+1] = uint8(math.Round(float64(bgG) * alpha))
+			pix[off+2] = uint8(math.Round(float64(bgR) * alpha))
+			pix[off+3] = a
+		}
+	}
+
+	setWhite := func(x, y int) {
+		if x < 0 || x >= size || y < 0 || y >= size {
+			return
+		}
+		off := (y*size + x) * 4
+		pix[off+0] = 255
+		pix[off+1] = 255
+		pix[off+2] = 255
+		pix[off+3] = 255
+	}
+
+	if usePill {
+		// 3x5 glyphs: 3 chars * 3px + 2 * 1px gap = 11px
+		totalW := len(label)*3 + (len(label) - 1)
+		startX := (size - totalW) / 2
+		startY := (size - 5) / 2
+		for i := 0; i < len(label); i++ {
+			glyph, ok := badgeDigits3x5[label[i]]
+			if !ok {
+				continue
+			}
+			gx := startX + i*4
+			for row := 0; row < 5; row++ {
+				bits := glyph[row]
+				for col := 0; col < 3; col++ {
+					if bits&(1<<uint(2-col)) != 0 {
+						setWhite(gx+col, startY+row)
+					}
+				}
+			}
+		}
+	} else {
+		// 4x7 glyphs: 1 char = 4px, 2 chars = 9px
+		totalW := len(label)*4 + (len(label) - 1)
+		startX := (size - totalW) / 2
+		startY := (size - 7) / 2
+		for i := 0; i < len(label); i++ {
+			glyph, ok := badgeDigits4x7[label[i]]
+			if !ok {
+				continue
+			}
+			gx := startX + i*5
+			for row := 0; row < 7; row++ {
+				bits := glyph[row]
+				for col := 0; col < 4; col++ {
+					if bits&(1<<uint(3-col)) != 0 {
+						setWhite(gx+col, startY+row)
+					}
+				}
+			}
+		}
+	}
+
+	return pix
+}
+
+func createUnreadBadgeHIcon(count int) uintptr {
+	pix := renderUnreadBadgeBGRA(count)
+	if len(pix) == 0 {
+		return 0
+	}
+	bmi := bitmapInfoHeader{
+		biSize:        uint32(unsafe.Sizeof(bitmapInfoHeader{})),
+		biWidth:       16,
+		biHeight:      -16, // top-down DIB
+		biPlanes:      1,
+		biBitCount:    32,
+		biCompression: 0, // BI_RGB
+	}
+	var bitsPtr uintptr
+	hbmColor, _, _ := procCreateDIBSection.Call(
+		0,
+		uintptr(unsafe.Pointer(&bmi)),
+		0,
+		uintptr(unsafe.Pointer(&bitsPtr)),
+		0,
+		0,
+	)
+	if hbmColor == 0 || bitsPtr == 0 {
+		if hbmColor != 0 {
+			procDeleteObject.Call(hbmColor)
+		}
+		return 0
+	}
+	defer procDeleteObject.Call(hbmColor)
+
+	procRtlMoveMemory.Call(bitsPtr, uintptr(unsafe.Pointer(&pix[0])), uintptr(len(pix)))
+
+	hbmMask, _, _ := procCreateBitmap.Call(16, 16, 1, 1, 0)
+	if hbmMask == 0 {
+		return 0
+	}
+	defer procDeleteObject.Call(hbmMask)
+
+	ii := iconInfo{
+		fIcon:    1,
+		hbmMask:  hbmMask,
+		hbmColor: hbmColor,
+	}
+	hIcon, _, _ := procCreateIconIndirect.Call(uintptr(unsafe.Pointer(&ii)))
+	return hIcon
+}
+
+// SetUnreadBadge updates the Windows taskbar overlay icon for the main window
+// using ITaskbarList3::SetOverlayIcon. Counts <= 0 clear the overlay icon.
+func (tm *TrayManager) SetUnreadBadge(count int) {
+	if tm == nil {
+		return
+	}
+	tm.mu.Lock()
+	if tm.closed {
+		tm.mu.Unlock()
+		return
+	}
+	trayHWND := tm.hwnd
+	toastHWND := tm.toastHwnd
+	tm.mu.Unlock()
+
+	hwnd := findMainAppHWND("Outpost Phoenix", trayHWND, toastHWND)
+	if hwnd == 0 {
+		return
+	}
+
+	taskbarRefreshMu.Lock()
+	defer taskbarRefreshMu.Unlock()
+
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	hr, _, _ := procCoInitializeEx.Call(0, 0x2) // COINIT_APARTMENTTHREADED
+	if int32(hr) >= 0 {
+		defer procCoUninitialize.Call()
+	}
+
+	clsid := comGUID{0x56FDF344, 0xFD6D, 0x11D0, [8]byte{0x95, 0x8A, 0x00, 0x60, 0x97, 0xC9, 0xA0, 0x90}}
+	iid := comGUID{0xEA1AFB91, 0x9E28, 0x4B86, [8]byte{0x90, 0xE9, 0x9E, 0x9F, 0x8A, 0x5E, 0xEF, 0xAF}}
+	var tb *iTaskbarList3
+	hr, _, _ = procCoCreateInstance.Call(
+		uintptr(unsafe.Pointer(&clsid)),
+		0,
+		1,
+		uintptr(unsafe.Pointer(&iid)),
+		uintptr(unsafe.Pointer(&tb)),
+	)
+	if int32(hr) < 0 || tb == nil || tb.lpVtbl == nil {
+		return
+	}
+	defer syscall.SyscallN(tb.lpVtbl.Release, uintptr(unsafe.Pointer(tb)))
+
+	hr, _, _ = syscall.SyscallN(tb.lpVtbl.HrInit, uintptr(unsafe.Pointer(tb)))
+	if int32(hr) < 0 {
+		return
+	}
+
+	var newIcon uintptr
+	var descPtr uintptr
+	if count > 0 {
+		newIcon = createUnreadBadgeHIcon(count)
+		if newIcon == 0 {
+			return
+		}
+		desc := fmt.Sprintf("%d unread messages", count)
+		if count == 1 {
+			desc = "1 unread message"
+		}
+		if p, err := syscall.UTF16PtrFromString(desc); err == nil {
+			descPtr = uintptr(unsafe.Pointer(p))
+		}
+	}
+
+	hr, _, _ = syscall.SyscallN(tb.lpVtbl.SetOverlayIcon, uintptr(unsafe.Pointer(tb)), hwnd, newIcon, descPtr)
+	if int32(hr) < 0 {
+		if newIcon != 0 {
+			destroyOwnedIcon(newIcon)
+		}
+		return
+	}
+
+	tm.mu.Lock()
+	oldIcon := tm.overlayIcon
+	tm.overlayIcon = newIcon
+	tm.mu.Unlock()
+	if oldIcon != 0 && oldIcon != newIcon {
+		destroyOwnedIcon(oldIcon)
 	}
 }
 

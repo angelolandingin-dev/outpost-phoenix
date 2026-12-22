@@ -285,6 +285,15 @@
         <div class="popover hidden" id="presetPopover"></div>
         <div class="popover mention-popover hidden" id="mentionPopover"></div>
 
+        <div class="format-bar hidden" id="formatBar" role="toolbar" aria-label="Text formatting">
+          <button type="button" class="fmt-btn" data-fmt="bold" title="Bold (Ctrl+B)"><b>B</b></button>
+          <button type="button" class="fmt-btn" data-fmt="italic" title="Italic (Ctrl+I)"><i>I</i></button>
+          <button type="button" class="fmt-btn" data-fmt="strike" title="Strikethrough (Ctrl+Shift+X)"><s>S</s></button>
+          <button type="button" class="fmt-btn" data-fmt="code" title="Inline code (Ctrl+E)">Code</button>
+          <button type="button" class="fmt-btn" data-fmt="codeblock" title="Code block (Ctrl+Shift+C)">Block</button>
+          <button type="button" class="fmt-btn" data-fmt="quote" title="Blockquote">Quote</button>
+        </div>
+
         <div class="composer-box" id="composerBox">
           <div class="composer-tools">
             <button class="tool-btn" id="attachBtn" title="Attach file or paste image (Ctrl+V)">
@@ -296,6 +305,7 @@
             <button class="tool-btn" id="presetBtn" title="Preset messages">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
             </button>
+            <button class="tool-btn fmt-toggle-btn" id="formatToggleBtn" title="Toggle formatting toolbar" aria-label="Toggle formatting toolbar" aria-pressed="false">Aa</button>
             <button class="tool-btn buzz-tool" id="buzzBtn" title="Send Buzz (DM only)">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
             </button>
@@ -388,6 +398,7 @@
         <kbd class="kbd">ESC</kbd>
       </div>
       <div class="palette-results" id="paletteResults"></div>
+      <div class="palette-footer">Filters: <code>from:</code> <code>in:</code> <code>has:file</code> <code>has:link</code> <code>before:</code> <code>after:</code></div>
     </div>
   </div>
 
@@ -396,6 +407,7 @@
     <div class="lightbox-card" role="dialog" aria-modal="true" aria-labelledby="lightboxTitle">
       <div class="lightbox-bar">
         <span id="lightboxTitle">Image</span>
+        <span class="lb-counter hidden" id="lbCounter"></span>
         <div class="lightbox-view">
           <button class="lb-tool" id="lbRotL" title="Rotate left 90° (Shift+R)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg></button>
           <button class="lb-tool" id="lbRotR" title="Rotate right 90° (R)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 4v5h-5"/></svg></button>
@@ -416,7 +428,9 @@
         </div>
       </div>
       <div class="lightbox-stage">
+        <button type="button" class="lb-nav lb-prev hidden" id="lbPrev" title="Previous image (←)" aria-label="Previous image">‹</button>
         <img id="lightboxImg" alt="Preview" />
+        <button type="button" class="lb-nav lb-next hidden" id="lbNext" title="Next image (→)" aria-label="Next image">›</button>
       </div>
     </div>
   </div>
