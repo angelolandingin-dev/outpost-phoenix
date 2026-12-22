@@ -166,6 +166,8 @@
     replyTo: null,
     needAck: false,
     drafts: new Map(),
+    draftStorageKey: "",
+    unreadDividerMsgKey: "",
     sending: false,
     typingSentTimer: null,
     typingSentActive: false,
@@ -1183,6 +1185,14 @@
 
   function isImagePath(p) {
     return /\.(png|jpe?g|jfif|gif|webp|bmp|avif|ico|svg)$/i.test(String(p || ""));
+  }
+
+  function isVideoPath(p) {
+    return /\.(mp4|webm|mov)$/i.test(String(p || ""));
+  }
+
+  function isAudioPath(p) {
+    return /\.(mp3|wav|ogg|m4a|flac|opus|aac)$/i.test(String(p || ""));
   }
 
   function normalizeStatusLabel(s) {
@@ -2844,12 +2854,45 @@
     await api()?.SaveConfig(state.config);
   }
 
+  function syncTaskbarUnreadBadge() {
+    let total = 0;
+    for (const [k, v] of state.unreadByConvo.entries()) {
+      if (v > 0 && !isConvoMuted(k)) total += v;
+    }
+    try {
+      api()?.SetUnreadBadge?.(total);
+    } catch (_) {}
+  }
+
+  async function exportConversation(convoKey, title, format) {
+    if (!convoKey) return;
+    const fn = api()?.ExportConversation;
+    if (!fn) {
+      showToast("Export is not available yet.", "error", 2800);
+      return;
+    }
+    try {
+      const res = await fn({ convoKey, title: title || "", format });
+      if (!res || res.canceled) return;
+      const count = Number(res.count ?? res.messageCount ?? 0);
+      const label = format === "json" ? "JSON" : "Markdown";
+      showToast(
+        count > 0 ? `Exported ${count} message${count === 1 ? "" : "s"} (${label})` : `Chat exported (${label})`,
+        "success",
+        2600
+      );
+    } catch (err) {
+      showToast(String(err).replace(/^Error:\s*/i, "") || "Export failed", "error", 3600);
+    }
+  }
+
   async function toggleMuteConvo(key) {
     const list = new Set(state.config.mutedConvos || []);
     if (list.has(key)) list.delete(key);
     else list.add(key);
     state.config.mutedConvos = Array.from(list);
     renderSidebar();
+    syncTaskbarUnreadBadge();
     await api()?.SaveConfig(state.config);
   }
 
@@ -4252,6 +4295,10 @@
                   : "")
               : `<button class="insp-act-btn" data-insp-act="buzz" title="Send Buzz">Buzz</button>`}
           </div>
+          <div class="insp-actions">
+            <button class="insp-act-btn ghost" data-insp-act="export-md" title="Export chat as Markdown">Export MD</button>
+            <button class="insp-act-btn ghost" data-insp-act="export-json" title="Export chat as JSON">Export JSON</button>
+          </div>
           ${roomDangerBtns.length ? `<div class="insp-actions insp-actions-danger">${roomDangerBtns.join("")}</div>` : ""}
         </div>
         <div class="insp-tabs" id="inspTabs">${tabsHtml}</div>
@@ -4681,42 +4728,70 @@
     let fileHtml = "";
     if (m.isFile || m.filePath) {
       const fname = m.fileName || (m.filePath ? m.filePath.split(/[\\/]/).pop() : "Attachment");
-      const imgSource = m.filePath || (isImagePath(fname) ? fname : "");
-      if (state.config.showInlineImages && imgSource && isImagePath(imgSource) && !missingImagePaths.has(imgSource)) {
-        const imgDimAttr = Number(m.imgWidth) > 0 && Number(m.imgHeight) > 0 ? ` width="${m.imgWidth}" height="${m.imgHeight}"` : "";
+      const mediaTarget = m.filePath || "";
+      if (mediaTarget && isVideoPath(mediaTarget || fname)) {
         fileHtml += `
-          <div class="img-preview-wrap" data-lightbox-path="${esc(imgSource)}" data-lightbox-name="${esc(fname)}" title="Click to enlarge">
-            <img class="img-preview" data-img-path="${esc(imgSource)}" src="${esc(localMediaUrl(imgSource, 560))}" alt="${esc(fname)}" loading="lazy" decoding="async"${imgDimAttr} />
-          </div>`;
-      }
-      const fStatus = getFileTransferStatus(m);
-      const subParts = [m.fileSize || (fStatus.state === "ok" ? "Local attachment" : "")].filter(Boolean);
-      const statusHtml = fStatus.label
-        ? `<span class="attach-status ${fStatus.state}">${esc(fStatus.label)}</span>`
-        : "";
-      const subHtml = [subParts.length ? esc(subParts.join(" · ")) : "", statusHtml].filter(Boolean).join(" · ");
-      const retryBtn = fStatus.state === "failed" && m.isOutgoing && m.filePath
-        ? `<button class="attach-btn retry" data-retry-file="${esc(m.filePath)}">Retry</button>`
-        : "";
-      fileHtml += `
-        <div class="attach-card ${fStatus.state !== "ok" ? fStatus.state : ""}">
-          <div class="attach-icon">${ICONS.file}</div>
-          <div class="attach-info">
-            <span class="attach-name" title="${esc(fname)}">${esc(fname)}</span>
-            <span class="attach-sub">${subHtml || "Attachment"}</span>
-          </div>
-          ${retryBtn}
-          ${m.filePath ? `<button class="attach-btn" data-open-file="${esc(m.filePath)}">Open</button><button class="attach-btn" data-reveal-file="${esc(m.filePath)}">Show</button>` : ""}
-        </div>`;
-      if (m.filePath && isMarkdownPath(fname || m.filePath)) {
-        fileHtml += `
-          <div class="md-file-preview" data-md-path="${esc(m.filePath)}" data-md-name="${esc(fname)}">
-            <div class="md-file-head">
-              <span>Markdown Preview · ${esc(fname)}</span>
-              <button type="button" class="attach-btn" data-md-expand="${esc(m.filePath)}" data-md-name="${esc(fname)}">Expand</button>
+          <div class="chat-video-card">
+            <video class="chat-video" controls preload="metadata" src="${esc(localMediaUrl(mediaTarget))}"></video>
+            <div class="chat-video-foot">
+              <span class="chat-media-name" title="${esc(fname)}">${esc(fname)}</span>
+              <div class="chat-media-actions">
+                <button type="button" class="attach-btn" data-open-file="${esc(mediaTarget)}">Open</button>
+                <button type="button" class="attach-btn" data-reveal-file="${esc(mediaTarget)}">Show</button>
+              </div>
             </div>
-            <div class="md-file-body md-body">Loading preview…</div>
           </div>`;
+      } else if (mediaTarget && isAudioPath(mediaTarget || fname)) {
+        fileHtml += `
+          <div class="chat-audio-card">
+            <div class="chat-audio-head">
+              <span class="chat-media-name" title="${esc(fname)}">${esc(fname)}</span>
+              <div class="chat-media-actions">
+                <button type="button" class="audio-speed-btn" data-audio-speed="1" title="Cycle playback speed">1×</button>
+                <button type="button" class="attach-btn" data-open-file="${esc(mediaTarget)}">Open</button>
+                <button type="button" class="attach-btn" data-reveal-file="${esc(mediaTarget)}">Show</button>
+              </div>
+            </div>
+            <audio class="chat-audio" controls preload="metadata" src="${esc(localMediaUrl(mediaTarget))}"></audio>
+          </div>`;
+      } else {
+        const imgSource = m.filePath || (isImagePath(fname) ? fname : "");
+        if (state.config.showInlineImages && imgSource && isImagePath(imgSource) && !missingImagePaths.has(imgSource)) {
+          const imgDimAttr = Number(m.imgWidth) > 0 && Number(m.imgHeight) > 0 ? ` width="${m.imgWidth}" height="${m.imgHeight}"` : "";
+          fileHtml += `
+            <div class="img-preview-wrap" data-lightbox-path="${esc(imgSource)}" data-lightbox-name="${esc(fname)}" title="Click to enlarge">
+              <img class="img-preview" data-img-path="${esc(imgSource)}" src="${esc(localMediaUrl(imgSource, 560))}" alt="${esc(fname)}" loading="lazy" decoding="async"${imgDimAttr} />
+            </div>`;
+        }
+        const fStatus = getFileTransferStatus(m);
+        const subParts = [m.fileSize || (fStatus.state === "ok" ? "Local attachment" : "")].filter(Boolean);
+        const statusHtml = fStatus.label
+          ? `<span class="attach-status ${fStatus.state}">${esc(fStatus.label)}</span>`
+          : "";
+        const subHtml = [subParts.length ? esc(subParts.join(" · ")) : "", statusHtml].filter(Boolean).join(" · ");
+        const retryBtn = fStatus.state === "failed" && m.isOutgoing && m.filePath
+          ? `<button class="attach-btn retry" data-retry-file="${esc(m.filePath)}">Retry</button>`
+          : "";
+        fileHtml += `
+          <div class="attach-card ${fStatus.state !== "ok" ? fStatus.state : ""}">
+            <div class="attach-icon">${ICONS.file}</div>
+            <div class="attach-info">
+              <span class="attach-name" title="${esc(fname)}">${esc(fname)}</span>
+              <span class="attach-sub">${subHtml || "Attachment"}</span>
+            </div>
+            ${retryBtn}
+            ${m.filePath ? `<button class="attach-btn" data-open-file="${esc(m.filePath)}">Open</button><button class="attach-btn" data-reveal-file="${esc(m.filePath)}">Show</button>` : ""}
+          </div>`;
+        if (m.filePath && isMarkdownPath(fname || m.filePath)) {
+          fileHtml += `
+            <div class="md-file-preview" data-md-path="${esc(m.filePath)}" data-md-name="${esc(fname)}">
+              <div class="md-file-head">
+                <span>Markdown Preview · ${esc(fname)}</span>
+                <button type="button" class="attach-btn" data-md-expand="${esc(m.filePath)}" data-md-name="${esc(fname)}">Expand</button>
+              </div>
+              <div class="md-file-body md-body">Loading preview…</div>
+            </div>`;
+        }
       }
       const fileDesc = String(m.fileDescription || "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").trim();
       if (fileDesc && fileDesc !== displayText.trim()) {
@@ -4769,6 +4844,12 @@
     let out = "";
     if (day && day !== prevDay) {
       out += `<div class="day-divider"><span>${esc(day)}</span></div>`;
+    }
+    if (
+      state.unreadDividerMsgKey &&
+      (state.unreadDividerMsgKey === freshKey || (m.messageId && state.unreadDividerMsgKey === m.messageId))
+    ) {
+      out += `<div class="unread-divider"><span>New messages</span></div>`;
     }
 
     out += `
@@ -5131,17 +5212,49 @@
     el.classList.add("jump-highlight");
   }
 
+  function collectActiveConvoGallery() {
+    const items = [];
+    const seen = new Set();
+    for (const m of getVisibleMessages()) {
+      if (!m.isFile && !m.filePath) continue;
+      const fname = m.fileName || (m.filePath ? m.filePath.split(/[\\/]/).pop() : "Image");
+      const imgSource = m.filePath || (isImagePath(fname) ? fname : "");
+      if (!imgSource || !isImagePath(imgSource) || missingImagePaths.has(imgSource)) continue;
+      if (seen.has(imgSource)) continue;
+      seen.add(imgSource);
+      items.push({
+        src: localMediaUrl(imgSource),
+        title: cleanDisplayFileName(fname) || "Image Preview",
+        path: imgSource,
+      });
+    }
+    return items;
+  }
+
   function openLightbox(filePath, fileName) {
     if (!filePath || missingImagePaths.has(filePath)) {
       if (filePath) api()?.OpenFile(filePath).catch(() => {});
       return;
     }
     const src = localMediaUrl(filePath);
+    const title = fileName || "Image Preview";
     state.lightboxPath = filePath;
     if (window.OutpostPhotoViewer) {
-      window.OutpostPhotoViewer.open(src, fileName || "Image Preview");
+      const items = collectActiveConvoGallery();
+      let index = items.findIndex((it) => it.path === filePath);
+      if (index < 0) {
+        items.push({ src, title, path: filePath });
+        index = items.length - 1;
+      }
+      window.OutpostPhotoViewer.open(src, title, {
+        items,
+        index,
+        onChange: (item) => {
+          if (item && item.path) state.lightboxPath = item.path;
+        },
+      });
     } else {
-      $("lightboxTitle").textContent = fileName || "Image Preview";
+      $("lightboxTitle").textContent = title;
       $("lightboxImg").src = src;
       $("lightboxBackdrop").classList.remove("hidden");
     }
@@ -5154,6 +5267,70 @@
     renderTimeline(forceScrollBottom);
   }
 
+  function getDraftStorageKey() {
+    const host = (state.config?.serverHost || state.auth?.host || "").toLowerCase();
+    const user = (state.auth?.username || state.config?.username || "").toLowerCase();
+    return `outpost_phoenix_drafts::${host}::${user}`;
+  }
+
+  function persistDrafts() {
+    const storageKey = getDraftStorageKey();
+    if (!storageKey || storageKey === "outpost_phoenix_drafts::::") return;
+    try {
+      const obj = {};
+      for (const [k, d] of state.drafts.entries()) {
+        if (!d) continue;
+        const text = String(d.text || "");
+        const replyTo = d.replyTo
+          ? {
+              messageId: d.replyTo.messageId || "",
+              from: d.replyTo.from || "",
+              message: d.replyTo.message || cleanBody(d.replyTo) || "",
+            }
+          : null;
+        if (text || replyTo) {
+          obj[k] = { text, replyTo };
+        }
+      }
+      if (Object.keys(obj).length) {
+        localStorage.setItem(storageKey, JSON.stringify(obj));
+      } else {
+        localStorage.removeItem(storageKey);
+      }
+    } catch (_) {}
+  }
+
+  function loadPersistedDrafts() {
+    const storageKey = getDraftStorageKey();
+    if (!storageKey || storageKey === "outpost_phoenix_drafts::::") return false;
+    if (state.draftStorageKey === storageKey) return false;
+    state.draftStorageKey = storageKey;
+    state.drafts.clear();
+    try {
+      const raw = localStorage.getItem(storageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object") {
+          for (const [k, v] of Object.entries(parsed)) {
+            if (!v || typeof v !== "object") continue;
+            const text = typeof v.text === "string" ? v.text : "";
+            const r = v.replyTo && typeof v.replyTo === "object"
+              ? {
+                  messageId: String(v.replyTo.messageId || ""),
+                  from: String(v.replyTo.from || ""),
+                  message: String(v.replyTo.message || ""),
+                }
+              : null;
+            if (text || r) {
+              state.drafts.set(k, { text, replyTo: r, pendingAttaches: [] });
+            }
+          }
+        }
+      }
+    } catch (_) {}
+    return true;
+  }
+
   function saveDraftForConvo(key) {
     if (!key) return;
     const text = $("composerInput")?.value || "";
@@ -5164,6 +5341,7 @@
     } else {
       state.drafts.delete(key);
     }
+    persistDrafts();
   }
 
   function restoreDraftForConvo(key) {
@@ -5175,7 +5353,7 @@
       if (inp.value) inp.style.height = Math.min(inp.scrollHeight, 120) + "px";
     }
     setReplyTarget(d ? d.replyTo : null);
-    state.pendingAttaches = d ? [...d.pendingAttaches] : [];
+    state.pendingAttaches = d && Array.isArray(d.pendingAttaches) ? [...d.pendingAttaches] : [];
     renderAttachQueue();
   }
 
@@ -5385,8 +5563,19 @@
     }
     state.activeConvo = key;
     const recentChanged = touchRecentConvo(key);
-    const hadUnread = (state.unreadByConvo.get(key) || 0) > 0;
-    if (hadUnread) state.unreadByConvo.delete(key);
+    const unreadCount = state.unreadByConvo.get(key) || 0;
+    const hadUnread = unreadCount > 0;
+    if (hadUnread) {
+      const incoming = state.messages.filter((m) => messageConvoKey(m) === key && !m.isOutgoing);
+      const firstUnread = incoming.length ? incoming[Math.max(0, incoming.length - unreadCount)] : null;
+      state.unreadDividerMsgKey = firstUnread
+        ? (firstUnread.table && firstUnread.logId ? `${firstUnread.table}:${firstUnread.logId}` : (firstUnread.messageId || ""))
+        : "";
+      state.unreadByConvo.delete(key);
+      syncTaskbarUnreadBadge();
+    } else if (prevKey !== key) {
+      state.unreadDividerMsgKey = "";
+    }
     $("typingBar")?.classList.add("hidden");
     restoreDraftForConvo(key);
 
@@ -6237,9 +6426,18 @@
         setReplyTarget(null);
         setNeedAck(false);
         state.drafts.delete(state.activeConvo);
+        persistDrafts();
+        if (state.unreadDividerMsgKey) {
+          state.unreadDividerMsgKey = "";
+          $("timeline")?.querySelector(".unread-divider")?.remove();
+        }
         sendTypingState(false);
       } else {
         if (replyToId) setReplyTarget(null);
+        if (mode === "file" && state.unreadDividerMsgKey) {
+          state.unreadDividerMsgKey = "";
+          $("timeline")?.querySelector(".unread-divider")?.remove();
+        }
         showToast(res.detail || "Sent", "success", 2000);
       }
       return true;
@@ -6626,59 +6824,127 @@
     $("paletteBackdrop").classList.add("hidden");
   }
 
+  function parsePaletteQuery(raw) {
+    const out = {
+      from: "",
+      inConvo: "",
+      hasFile: false,
+      hasLink: false,
+      before: "",
+      after: "",
+      text: "",
+      hasFilters: false,
+    };
+    const rem = [];
+    const re = /\b(from|in|has|before|after):(?:"([^"]+)"|(\S+))/gi;
+    let last = 0;
+    let match;
+    while ((match = re.exec(raw)) !== null) {
+      if (match.index > last) rem.push(raw.slice(last, match.index));
+      last = re.lastIndex;
+      const key = match[1].toLowerCase();
+      const val = (match[2] !== undefined ? match[2] : match[3] || "").trim().toLowerCase();
+      if (!val) continue;
+      if (key === "from") {
+        out.from = val;
+        out.hasFilters = true;
+      } else if (key === "in") {
+        out.inConvo = val;
+        out.hasFilters = true;
+      } else if (key === "has") {
+        if (val === "file") { out.hasFile = true; out.hasFilters = true; }
+        else if (val === "link") { out.hasLink = true; out.hasFilters = true; }
+      } else if (key === "before" && /^\d{4}-\d{2}-\d{2}$/.test(val)) {
+        out.before = val;
+        out.hasFilters = true;
+      } else if (key === "after" && /^\d{4}-\d{2}-\d{2}$/.test(val)) {
+        out.after = val;
+        out.hasFilters = true;
+      }
+    }
+    if (last < raw.length) rem.push(raw.slice(last));
+    out.text = rem.join(" ").replace(/\s+/g, " ").trim().toLowerCase();
+    return out;
+  }
+
   function renderPaletteResults(query) {
-    const q = query.trim().toLowerCase();
+    const parsed = parsePaletteQuery(String(query || ""));
+    const q = parsed.text;
     const items = [];
     const convos = buildConversations();
 
-    const matchedConvos = convos
-      .filter((c) => !q || c.title.toLowerCase().includes(q) || c.group.toLowerCase().includes(q))
-      .slice(0, 8);
+    if (!parsed.hasFilters) {
+      const matchedConvos = convos
+        .filter((c) => !q || c.title.toLowerCase().includes(q) || c.group.toLowerCase().includes(q))
+        .slice(0, 8);
 
-    if (matchedConvos.length) {
-      items.push({ type: "group", label: "Conversations" });
-      for (const c of matchedConvos) {
-        items.push({
-          type: "convo",
-          key: c.key,
-          title: c.isRoom ? `# ${c.title}` : c.title,
-          sub: c.group || (c.isRoom ? "Chat room" : "Direct message"),
-        });
+      if (matchedConvos.length) {
+        items.push({ type: "group", label: "Conversations" });
+        for (const c of matchedConvos) {
+          items.push({
+            type: "convo",
+            key: c.key,
+            title: c.isRoom ? `# ${c.title}` : c.title,
+            sub: c.group || (c.isRoom ? "Chat room" : "Direct message"),
+          });
+        }
+      }
+
+      if (q.length >= 2) {
+        const seenKeys = new Set(matchedConvos.map((c) => c.key));
+        const matchedPeople = state.contacts
+          .filter((c) => !c.isHidden && (c.displayName || "").toLowerCase().includes(q))
+          .filter((c) => !seenKeys.has("dm:" + c.displayName.toLowerCase()))
+          .slice(0, 5);
+        if (matchedPeople.length) {
+          items.push({ type: "group", label: "People" });
+          for (const p of matchedPeople) {
+            items.push({
+              type: "convo",
+              key: "dm:" + p.displayName.toLowerCase(),
+              title: p.displayName,
+              sub: p.groupName || p.email || "Contact",
+            });
+          }
+        }
       }
     }
 
-    if (q.length >= 2) {
-      const seenKeys = new Set(matchedConvos.map((c) => c.key));
-      const matchedPeople = state.contacts
-        .filter((c) => !c.isHidden && (c.displayName || "").toLowerCase().includes(q))
-        .filter((c) => !seenKeys.has("dm:" + c.displayName.toLowerCase()))
-        .slice(0, 5);
-      if (matchedPeople.length) {
-        items.push({ type: "group", label: "People" });
-        for (const p of matchedPeople) {
-          items.push({
-            type: "convo",
-            key: "dm:" + p.displayName.toLowerCase(),
-            title: p.displayName,
-            sub: p.groupName || p.email || "Contact",
-          });
-        }
-      }
-
+    if (parsed.hasFilters || q.length >= 2) {
+      const limit = parsed.hasFilters ? 20 : 10;
       const matchedMsgs = [];
-      for (let i = state.messages.length - 1; i >= 0 && matchedMsgs.length < 10; i--) {
+      for (let i = state.messages.length - 1; i >= 0 && matchedMsgs.length < limit; i--) {
         const m = state.messages[i];
-        const body = cleanBody(m);
-        if (body.toLowerCase().includes(q)) {
-          matchedMsgs.push({
-            type: "msg",
-            key: messageConvoKey(m),
-            msgId: m.messageId || "",
-            msgKey: `${m.table}:${m.logId}`,
-            title: `${m.from} in ${messageConvoTitle(m)}`,
-            sub: body.slice(0, 110),
-          });
+        if (isDeletedMessage(m)) continue;
+        if (parsed.from && !(m.from || "").toLowerCase().includes(parsed.from)) continue;
+        if (parsed.inConvo) {
+          const ct = messageConvoTitle(m).toLowerCase();
+          const ck = messageConvoKey(m).toLowerCase();
+          if (!ct.includes(parsed.inConvo) && !ck.includes(parsed.inConvo)) continue;
         }
+        if (parsed.hasFile && !(m.isFile || m.filePath || m.fileName)) continue;
+        if (parsed.before || parsed.after) {
+          const iso = normalizeDateStr(m.date);
+          if (!iso) continue;
+          if (parsed.before && !(iso < parsed.before)) continue;
+          if (parsed.after && !(iso > parsed.after)) continue;
+        }
+        const body = cleanBody(m);
+        if (parsed.hasLink && !/https?:\/\/[^\s<]+/i.test(body)) continue;
+        if (q) {
+          const inBody = body.toLowerCase().includes(q);
+          const inFile = (m.fileName || "").toLowerCase().includes(q);
+          if (!inBody && !inFile) continue;
+        }
+        const preview = body.slice(0, 110) || (m.fileName ? `📎 ${m.fileName}` : "Attachment");
+        matchedMsgs.push({
+          type: "msg",
+          key: messageConvoKey(m),
+          msgId: m.messageId || "",
+          msgKey: `${m.table}:${m.logId}`,
+          title: `${m.from} in ${messageConvoTitle(m)}${m.date ? ` · ${normalizeDateStr(m.date)}` : ""}`,
+          sub: preview,
+        });
       }
       if (matchedMsgs.length) {
         items.push({ type: "group", label: "Messages" });
@@ -7307,7 +7573,10 @@
       $("chatSearchBar")?.classList.add("hidden");
       if ($("chatSearchInput")) $("chatSearchInput").value = "";
       state.drafts.clear();
+      state.draftStorageKey = "";
+      state.unreadDividerMsgKey = "";
       state.unreadByConvo.clear();
+      syncTaskbarUnreadBadge();
       state.readSentIds.clear();
       state.freshIds.clear();
       state.imageCache.clear();
@@ -7675,6 +7944,10 @@
           leaveActiveGroupChat(cur);
         } else if (act === "delete-room" && cur.isRoom) {
           deleteActiveGroupChat(cur);
+        } else if (act === "export-md") {
+          exportConversation(cur.key, cur.title, "markdown");
+        } else if (act === "export-json") {
+          exportConversation(cur.key, cur.title, "json");
         }
         return;
       }
@@ -8461,6 +8734,18 @@
         return;
       }
 
+      const speedBtn = e.target.closest("[data-audio-speed]");
+      if (speedBtn) {
+        const rates = [1, 1.5, 2];
+        const curRate = parseFloat(speedBtn.dataset.audioSpeed) || 1;
+        const nextRate = rates[(rates.indexOf(curRate) + 1) % rates.length];
+        speedBtn.dataset.audioSpeed = String(nextRate);
+        speedBtn.textContent = `${nextRate}×`;
+        const audio = speedBtn.closest(".chat-audio-card")?.querySelector("audio.chat-audio");
+        if (audio) audio.playbackRate = nextRate;
+        return;
+      }
+
       const openFileBtn = e.target.closest("[data-open-file]");
       if (openFileBtn) {
         api()?.OpenFile(openFileBtn.dataset.openFile).catch((err) => showToast(String(err), "error", 3500));
@@ -8741,6 +9026,7 @@
             $("composerInput").value = "";
             $("composerInput").style.height = "auto";
             state.drafts.delete(state.activeConvo);
+            persistDrafts();
             sendTypingState(false);
           } else if (text) {
             await executeSend("chat", text, "", "", {
@@ -8919,10 +9205,81 @@
       });
     }
 
+    let draftSaveTimer = 0;
+    const scheduleDraftSave = () => {
+      if (!state.activeConvo || state.editTarget) return;
+      clearTimeout(draftSaveTimer);
+      draftSaveTimer = setTimeout(() => {
+        if (state.activeConvo && !state.editTarget) saveDraftForConvo(state.activeConvo);
+      }, 250);
+    };
+
+    const applyComposerFormat = (kind) => {
+      const el = $("composerInput");
+      if (!el) return;
+      const start = el.selectionStart ?? el.value.length;
+      const end = el.selectionEnd ?? el.value.length;
+      const val = el.value;
+      const sel = val.slice(start, end);
+      let nextVal = val;
+      let nextStart = start;
+      let nextEnd = end;
+      const wrap = (before, after = before) => {
+        nextVal = val.slice(0, start) + before + sel + after + val.slice(end);
+        if (sel) {
+          nextStart = start + before.length;
+          nextEnd = nextStart + sel.length;
+        } else {
+          nextStart = start + before.length;
+          nextEnd = nextStart;
+        }
+      };
+      if (kind === "bold") wrap("**");
+      else if (kind === "italic") wrap("*");
+      else if (kind === "code") wrap("`");
+      else if (kind === "strike") wrap("~~");
+      else if (kind === "codeblock") {
+        const prefix = start > 0 && val[start - 1] !== "\n" ? "\n```\n" : "```\n";
+        const suffix = end < val.length && val[end] !== "\n" ? "\n```\n" : "\n```";
+        wrap(prefix, suffix);
+      } else if (kind === "quote") {
+        const quoted = (sel || "").split("\n").map((ln) => `> ${ln}`).join("\n");
+        nextVal = val.slice(0, start) + quoted + val.slice(end);
+        nextStart = start + (sel ? 0 : 2);
+        nextEnd = start + quoted.length;
+      } else {
+        return;
+      }
+      el.value = nextVal;
+      el.focus();
+      el.setSelectionRange(nextStart, nextEnd);
+      resizeComposerInput(el);
+      scheduleDraftSave();
+    };
+
+    if ($("formatToggleBtn") && $("formatBar")) {
+      $("formatToggleBtn").onclick = () => {
+        const bar = $("formatBar");
+        const isOpen = bar.classList.toggle("hidden") === false;
+        $("formatToggleBtn").classList.toggle("active", isOpen);
+        $("formatToggleBtn").setAttribute("aria-pressed", isOpen ? "true" : "false");
+        $("composerInput")?.focus();
+      };
+      $("formatBar").onclick = (e) => {
+        const btn = e.target.closest("[data-fmt]");
+        if (btn) applyComposerFormat(btn.dataset.fmt);
+      };
+    }
+
+    window.addEventListener("beforeunload", () => {
+      if (state.activeConvo && !state.editTarget) saveDraftForConvo(state.activeConvo);
+    });
+
     $("composerInput").addEventListener("input", () => {
       const el = $("composerInput");
       resizeComposerInput(el);
       updateMentionFromComposer();
+      scheduleDraftSave();
       if (el.value.trim()) {
         sendTypingState(true);
         clearTimeout(state.typingSentTimer);
@@ -8938,6 +9295,14 @@
     });
 
     $("composerInput").addEventListener("keydown", (e) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+        const k = e.key.toLowerCase();
+        if (!e.shiftKey && k === "b") { e.preventDefault(); applyComposerFormat("bold"); return; }
+        if (!e.shiftKey && k === "i") { e.preventDefault(); applyComposerFormat("italic"); return; }
+        if (!e.shiftKey && k === "e") { e.preventDefault(); applyComposerFormat("code"); return; }
+        if (e.shiftKey && k === "x") { e.preventDefault(); applyComposerFormat("strike"); return; }
+        if (e.shiftKey && k === "c") { e.preventDefault(); applyComposerFormat("codeblock"); return; }
+      }
       if (mentionState.open && mentionState.items.length) {
         if (e.key === "ArrowDown") {
           e.preventDefault();
@@ -9299,6 +9664,7 @@
               state.unreadByConvo.set(key, 1);
             }
             renderSidebar();
+            syncTaskbarUnreadBadge();
           }},
           { label: isConvoPinned(key) ? "Unpin Conversation" : "Pin to Top", action: () => togglePinConvo(key) },
           { label: isConvoMuted(key) ? "Unmute Notifications" : "Mute Notifications", action: () => toggleMuteConvo(key) },
@@ -9306,6 +9672,8 @@
           ...(!isRoom ? [{ label: "Send Buzz ⚡", action: () => { selectConversation(key); executeSend("buzz"); } }] : []),
           { label: "Inspect Details", action: () => { selectConversation(key); state.inspectorOpen = true; renderInspector(); } },
           ...(isRoom && c ? [{ label: "Edit Group…", action: () => { selectConversation(key); openEditRoomModal(c); } }] : []),
+          { label: "Export chat (Markdown)", action: () => exportConversation(key, title, "markdown") },
+          { label: "Export chat (JSON)", action: () => exportConversation(key, title, "json") },
           { label: "Copy Name", action: () => { navigator.clipboard?.writeText(title); showToast("Copied name", "success", 1200); } },
         ];
         showContextMenu(e.clientX, e.clientY, items);
@@ -9322,6 +9690,8 @@
             { label: isConvoPinned(cur.key) ? "Unpin Conversation" : "Pin to Top", action: () => togglePinConvo(cur.key) },
             { label: isConvoMuted(cur.key) ? "Unmute Notifications" : "Mute Notifications", action: () => toggleMuteConvo(cur.key) },
             { label: "Copy Conversation Name", action: () => { navigator.clipboard?.writeText(cur.title); showToast("Copied", "success", 1200); } },
+            { label: "Export chat (Markdown)", action: () => exportConversation(cur.key, cur.title, "markdown") },
+            { label: "Export chat (JSON)", action: () => exportConversation(cur.key, cur.title, "json") },
             ...(cur.isRoom ? [{ label: "Edit Group…", action: () => openEditRoomModal(cur) }] : []),
           ] : []),
           { sep: true },
@@ -10086,9 +10456,15 @@
       }
     }
 
+    const draftsReloaded = loadPersistedDrafts();
+    if (draftsReloaded && state.activeConvo) {
+      restoreDraftForConvo(state.activeConvo);
+    }
+
     applyAppearance(state.config);
     renderAuthView();
     renderAll(forceScrollBottom);
+    syncTaskbarUnreadBadge();
   }
 
   function wireEvents() {
@@ -10181,6 +10557,7 @@
 
       if (state.activeConvo !== key && !msg.isOutgoing && (msg.isUnread || !isHistorical)) {
         state.unreadByConvo.set(key, (state.unreadByConvo.get(key) || 0) + 1);
+        syncTaskbarUnreadBadge();
       }
 
       if (!msg.isOutgoing && !isConvoMuted(key) && !isHistorical) {
