@@ -4841,6 +4841,8 @@
   }
 
   let seenReadersPopover = null;
+  let seenReadersPinned = false;
+  let seenReadersAnchor = null;
 
   function getSeenReadersPopover() {
     if (seenReadersPopover && document.body.contains(seenReadersPopover)) return seenReadersPopover;
@@ -4849,7 +4851,8 @@
       el = document.createElement("div");
       el.id = "seenReadersPopover";
       el.className = "seen-readers-popover hidden";
-      el.setAttribute("role", "tooltip");
+      el.setAttribute("role", "dialog");
+      el.setAttribute("aria-label", "Seen by");
       document.body.appendChild(el);
     }
     seenReadersPopover = el;
@@ -4857,10 +4860,15 @@
   }
 
   function hideSeenReadersPopover() {
-    if (seenReadersPopover) seenReadersPopover.classList.add("hidden");
+    seenReadersPinned = false;
+    seenReadersAnchor = null;
+    if (seenReadersPopover) {
+      seenReadersPopover.classList.add("hidden");
+      seenReadersPopover.classList.remove("is-pinned");
+    }
   }
 
-  function showSeenReadersPopover(anchor) {
+  function showSeenReadersPopover(anchor, pinned = false) {
     let readers = [];
     try {
       readers = JSON.parse(anchor.dataset.seenReaders || "[]");
@@ -4869,8 +4877,16 @@
     }
     if (!Array.isArray(readers) || !readers.length) return;
     const pop = getSeenReadersPopover();
+    seenReadersAnchor = anchor;
+    seenReadersPinned = Boolean(pinned);
+    pop.classList.toggle("is-pinned", seenReadersPinned);
     pop.innerHTML =
-      `<div class="seen-pop-title">Seen by</div>` +
+      `<div class="seen-pop-head">` +
+      `<div class="seen-pop-title">Seen by (${readers.length})</div>` +
+      (seenReadersPinned
+        ? `<button type="button" class="seen-pop-close" data-close-seen-pop="1" title="Close" aria-label="Close">✕</button>`
+        : "") +
+      `</div>` +
       `<div class="seen-pop-list">` +
       readers
         .map((name) => {
@@ -11754,26 +11770,48 @@
       }
     };
 
-    // Seen-by readers popover (wired in wireUI so it works regardless of Wails runtime)
+    // Seen-by readers popover: hover previews; click/Enter pins an interactive scrollable list.
     document.addEventListener("mouseover", (e) => {
+      if (seenReadersPinned) return;
       const pill = e.target.closest?.(".seen-pill");
       if (!pill) return;
       if (e.relatedTarget && pill.contains(e.relatedTarget)) return;
-      showSeenReadersPopover(pill);
+      showSeenReadersPopover(pill, false);
     });
     document.addEventListener("click", (e) => {
+      if (e.target.closest?.("[data-close-seen-pop]")) {
+        e.stopPropagation();
+        hideSeenReadersPopover();
+        return;
+      }
       const pill = e.target.closest?.(".seen-pill");
-      if (pill) showSeenReadersPopover(pill);
+      if (pill) {
+        e.stopPropagation();
+        const pop = $("seenReadersPopover");
+        const isOpen = pop && !pop.classList.contains("hidden");
+        if (isOpen && seenReadersPinned && seenReadersAnchor === pill) {
+          hideSeenReadersPopover();
+        } else {
+          showSeenReadersPopover(pill, true);
+        }
+        return;
+      }
+      if (seenReadersPinned && !e.target.closest?.("#seenReadersPopover")) {
+        hideSeenReadersPopover();
+      }
     });
     document.addEventListener("mouseout", (e) => {
+      if (seenReadersPinned) return;
       const pill = e.target.closest?.(".seen-pill");
       if (pill && !pill.contains(e.relatedTarget)) hideSeenReadersPopover();
     });
     document.addEventListener("focusin", (e) => {
+      if (seenReadersPinned) return;
       const pill = e.target.closest?.(".seen-pill");
-      if (pill) showSeenReadersPopover(pill);
+      if (pill) showSeenReadersPopover(pill, false);
     });
     document.addEventListener("focusout", (e) => {
+      if (seenReadersPinned) return;
       if (e.target.closest?.(".seen-pill")) hideSeenReadersPopover();
     });
     document.addEventListener("keydown", (e) => {
@@ -11786,12 +11824,18 @@
         if (pill) {
           e.preventDefault();
           const pop = $("seenReadersPopover");
-          if (pop && !pop.classList.contains("hidden")) hideSeenReadersPopover();
-          else showSeenReadersPopover(pill);
+          const isOpen = pop && !pop.classList.contains("hidden");
+          if (isOpen && seenReadersPinned && seenReadersAnchor === pill) hideSeenReadersPopover();
+          else showSeenReadersPopover(pill, true);
         }
       }
     });
-    document.addEventListener("scroll", hideSeenReadersPopover, true);
+    document.addEventListener("scroll", (e) => {
+      if (seenReadersPopover && (e.target === seenReadersPopover || seenReadersPopover.contains(e.target))) {
+        return;
+      }
+      hideSeenReadersPopover();
+    }, true);
   }
 
   function hydrate(data, forceScrollBottom = true) {
