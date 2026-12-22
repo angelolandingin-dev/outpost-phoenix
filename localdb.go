@@ -270,11 +270,37 @@ func ensureOMDBInitialized(root string) {
 	}
 }
 
+func sanitizeProfileHost(host string) string {
+	s := strings.TrimSpace(host)
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-':
+			b.WriteRune(r)
+		case r == '.' || r == ':':
+			b.WriteByte('_')
+		}
+	}
+	return strings.ToUpper(strings.Trim(b.String(), "_-"))
+}
+
 // ensureOMProfileDir resolves or initializes a standalone Outpost Phoenix profile
 // directory (OM.db3 + Log\OMLog.db3) under %APPDATA%\OutpostPhoenix\Profiles\<USER>.
 func ensureOMProfileDir(preferred, username string) string {
+	return ensureOMProfileDirForHost(preferred, "", username)
+}
+
+// ensureOMProfileDirForHost isolates profiles by server host + username
+// (%APPDATA%\OutpostPhoenix\Profiles\<HOST>__<USER>) so the same username on
+// two different servers never collides, while reusing an existing unclaimed
+// legacy Profiles\<USER> directory seamlessly on upgrade.
+func ensureOMProfileDirForHost(preferred, host, username string) string {
 	root := strings.TrimSpace(preferred)
 	user := strings.TrimSpace(username)
+	normHost := strings.ToLower(strings.TrimSpace(host))
 	if root == "" {
 		if user == "" {
 			if existing := resolveProfileDir(""); existing != "" {
@@ -289,7 +315,30 @@ func ensureOMProfileDir(preferred, username string) string {
 		if appData == "" {
 			return ""
 		}
-		root = filepath.Join(appData, "OutpostPhoenix", "Profiles", sanitizeProfileFolderName(user))
+		profilesRoot := filepath.Join(appData, "OutpostPhoenix", "Profiles")
+		userFolder := sanitizeProfileFolderName(user)
+		hostFolder := sanitizeProfileHost(normHost)
+		if hostFolder == "" {
+			root = filepath.Join(profilesRoot, userFolder)
+		} else {
+			scopedDir := filepath.Join(profilesRoot, hostFolder+"__"+userFolder)
+			legacyDir := filepath.Join(profilesRoot, userFolder)
+			if _, err := os.Stat(filepath.Join(scopedDir, "Log", "OMLog.db3")); err == nil {
+				root = scopedDir
+			} else if _, err := os.Stat(filepath.Join(legacyDir, "Log", "OMLog.db3")); err == nil {
+				claimPath := filepath.Join(legacyDir, ".host_claim")
+				claimBytes, cErr := os.ReadFile(claimPath)
+				claimedHost := strings.ToLower(strings.TrimSpace(string(claimBytes)))
+				if cErr != nil || claimedHost == "" || claimedHost == normHost {
+					_ = os.WriteFile(claimPath, []byte(normHost), 0o600)
+					root = legacyDir
+				} else {
+					root = scopedDir
+				}
+			} else {
+				root = scopedDir
+			}
+		}
 	}
 
 	logDir := filepath.Join(root, "Log")

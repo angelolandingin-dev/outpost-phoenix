@@ -559,12 +559,16 @@ func (a *App) loadLocalHistory() {
 	if username == "" {
 		username = a.config.Username
 	}
+	host := a.auth.Host
+	if host == "" {
+		host = a.config.ServerHost
+	}
 	monthCount := a.monthsToLoad
 	a.mu.RUnlock()
 
 	var profileDir string
 	if strings.TrimSpace(username) != "" {
-		profileDir = ensureOMProfileDir("", username)
+		profileDir = ensureOMProfileDirForHost("", host, username)
 	}
 	var meta *MetadataCache
 	var allMonths, loadedMonths []string
@@ -579,6 +583,14 @@ func (a *App) loadLocalHistory() {
 
 	a.mu.Lock()
 	a.profileDir = profileDir
+	if profileDir != "" {
+		if prefs, ok := loadAccountPrefs(profileDir); ok {
+			applyAccountPrefsToConfig(&a.config, prefs)
+		} else {
+			_ = saveAccountPrefs(profileDir, a.config)
+		}
+		a.status.PersonalMessage = a.config.PersonalMessage
+	}
 	a.meta = meta
 	a.applyLocalStars(msgs)
 	mergeSeenReaders(profileDir, msgs)
@@ -647,30 +659,41 @@ func (a *App) loginInternal(host string, port int, username, password string, re
 	if prevUsername == "" {
 		prevUsername = a.auth.Username
 	}
-	if prevUsername != "" && !strings.EqualFold(prevUsername, username) {
+	prevHost := a.config.ServerHost
+	if prevHost == "" {
+		prevHost = a.auth.Host
+	}
+	accountChanged := (prevUsername != "" && !strings.EqualFold(prevUsername, username)) ||
+		(prevHost != "" && host != "" && !strings.EqualFold(prevHost, host))
+	prevProfileDir := a.profileDir
+	prevCfgCopy := a.config
+	if accountChanged {
 		a.meta = nil
 		a.messages = nil
 	}
 	initDisplayName := username
-	if a.meta != nil && a.meta.SelfName != "" && strings.EqualFold(prevUsername, username) {
+	if a.meta != nil && a.meta.SelfName != "" && !accountChanged {
 		initDisplayName = a.meta.SelfName
 	}
 	initProfileDir := a.profileDir
 	hadMessages := len(a.messages) > 0
 	dialFn := a.dialXMPPFn
 	a.mu.Unlock()
+	if accountChanged && prevProfileDir != "" {
+		_ = saveAccountPrefs(prevProfileDir, prevCfgCopy)
+	}
 	if old != nil {
 		old.Close()
 	}
-	if initProfileDir == "" || !strings.EqualFold(prevUsername, username) {
-		if resolved := ensureOMProfileDir("", username); resolved != "" {
+	if initProfileDir == "" || accountChanged {
+		if resolved := ensureOMProfileDirForHost("", host, username); resolved != "" {
 			initProfileDir = resolved
 		}
 	}
 	// Decide before dialing: callbacks can append a live message while the
 	// handshake runs, and a logout clears a.messages. If that made the check
 	// depend on post-dial state, the OMLog history on disk would be skipped.
-	needHistoryReload := loginNeedsHistoryReload(hadMessages, initProfileDir, prevUsername, username)
+	needHistoryReload := loginNeedsHistoryReload(hadMessages, initProfileDir, prevUsername, username) || accountChanged
 
 	if dialFn == nil {
 		dialFn = DialAndLoginXMPP
@@ -789,6 +812,13 @@ func (a *App) loginInternal(host string, port int, username, password string, re
 	if a.status.MyStatus == "" {
 		a.status.MyStatus = "Online"
 	}
+	if initProfileDir != "" {
+		if prefs, ok := loadAccountPrefs(initProfileDir); ok {
+			applyAccountPrefsToConfig(&a.config, prefs)
+		} else if accountChanged || prevUsername == "" {
+			clearAccountPrefsOnConfig(&a.config)
+		}
+	}
 	a.status.PersonalMessage = a.config.PersonalMessage
 	a.status.ServerAddr = fmt.Sprintf("%s:%d", host, port)
 	if a.meta != nil && len(a.meta.Contacts) > 0 {
@@ -803,7 +833,7 @@ func (a *App) loginInternal(host string, port int, username, password string, re
 	if needHistoryReload {
 		profileDir := initProfileDir
 		if profileDir == "" {
-			profileDir = ensureOMProfileDir("", username)
+			profileDir = ensureOMProfileDirForHost("", host, username)
 		}
 		var diskMeta *MetadataCache
 		var allMonths, loadedMonths []string
@@ -926,7 +956,7 @@ func (a *App) loginInternal(host string, port int, username, password string, re
 		a.mu.Unlock()
 	}
 
-	_ = saveConfigFile(cfgCopy)
+	_ = saveConfigWithProfile(cfgCopy, initProfileDir)
 	if strings.TrimSpace(cfgCopy.PersonalMessage) != "" {
 		presType, show := presenceArgsForStatus(statusCopy.MyStatus)
 		_ = client.SendPresence(presType, show, strings.TrimSpace(cfgCopy.PersonalMessage))
@@ -935,6 +965,9 @@ func (a *App) loginInternal(host string, port int, username, password string, re
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "om:auth", authCopy)
 		runtime.EventsEmit(a.ctx, "om:status", statusCopy)
+		if needHistoryReload {
+			runtime.EventsEmit(a.ctx, "om:sync", true)
+		}
 	}
 
 	go a.flushOutbox()
@@ -969,18 +1002,29 @@ func (a *App) Logout() BootstrapData {
 	a.authGen++
 	client := a.xmpp
 	a.xmpp = nil
+	prevProfileDir := a.profileDir
+	prevCfgCopy := a.config
 	a.lastPassword = ""
 	a.reconnecting = false
 	a.profilesSynced = false
 	a.config.SavedPassword = ""
 	a.config.RememberLogin = false
+	clearAccountPrefsOnConfig(&a.config)
 	a.auth.Authenticated = false
 	a.auth.MyJID = ""
 	a.auth.Error = ""
 	a.status.Connected = false
 	a.status.Error = ""
 	a.status.SelfName = ""
+	a.status.ProfileDir = ""
+	a.status.ActiveTable = ""
+	a.status.MessageCount = 0
+	a.status.PersonalMessage = ""
+	a.profileDir = ""
+	a.meta = newMetadataCache()
 	a.messages = nil
+	a.availableMonths = nil
+	a.loadedMonths = nil
 	a.sentReadIDs = make(map[string]bool)
 	a.sentReadOrder = nil
 	a.livePresenceByUID = make(map[int64]XMPPPresenceEvent)
@@ -990,6 +1034,9 @@ func (a *App) Logout() BootstrapData {
 	statusCopy := a.status
 	a.mu.Unlock()
 
+	if prevProfileDir != "" {
+		_ = saveAccountPrefs(prevProfileDir, prevCfgCopy)
+	}
 	if client != nil {
 		client.Close()
 	}
@@ -5467,6 +5514,7 @@ func (a *App) SaveConfig(cfg AppConfig) (AppConfig, error) {
 		a.lastUpdate = nil
 	}
 	a.config = cfg
+	profDir := a.profileDir
 	a.mu.Unlock()
 
 	if a.ctx != nil {
@@ -5474,7 +5522,7 @@ func (a *App) SaveConfig(cfg AppConfig) (AppConfig, error) {
 	}
 	SetWindowsAutoStart(cfg.AutoStart)
 	a.PreviewAppIcon(cfg.Theme, cfg.Accent)
-	if err := saveConfigFile(cfg); err != nil {
+	if err := saveConfigWithProfile(cfg, profDir); err != nil {
 		return cfg, err
 	}
 	if prereleaseChanged && cfg.AutoCheckUpdates {
