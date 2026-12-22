@@ -57,6 +57,10 @@ func main() {
 		MinWidth:         820,
 		MinHeight:        540,
 		Frameless:        true,
+		DragAndDrop: &options.DragAndDrop{
+			EnableFileDrop:     true,
+			DisableWebViewDrop: true,
+		},
 		AssetServer: &assetserver.Options{
 			Assets:  assets,
 			Handler: app.localMediaHandler(),

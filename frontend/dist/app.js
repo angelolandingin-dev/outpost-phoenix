@@ -5172,14 +5172,18 @@
         const retryBtn = fStatus.state === "failed" && m.isOutgoing && m.filePath
           ? `<button class="attach-btn retry" data-retry-file="${esc(m.filePath)}">Retry</button>`
           : "";
+        const fetchBtn = !m.filePath && m.messageId
+          ? `<button class="attach-btn" data-fetch-file="${esc(m.messageId)}">Download</button>`
+          : "";
         fileHtml += `
           <div class="attach-card ${fStatus.state !== "ok" ? fStatus.state : ""}">
             <div class="attach-icon">${ICONS.file}</div>
             <div class="attach-info">
               <span class="attach-name" title="${esc(fname)}">${esc(fname)}</span>
-              <span class="attach-sub">${subHtml || "Attachment"}</span>
+              <span class="attach-sub">${subHtml || (!m.filePath ? "Not downloaded yet" : "Attachment")}</span>
             </div>
             ${retryBtn}
+            ${fetchBtn}
             ${m.filePath ? `<button class="attach-btn" data-open-file="${esc(m.filePath)}">Open</button><button class="attach-btn" data-reveal-file="${esc(m.filePath)}">Show</button>` : ""}
           </div>`;
         if (m.filePath && isMarkdownPath(fname || m.filePath)) {
@@ -5513,7 +5517,24 @@
     hydrateMarkdownPreviews();
     hydrateLinkPreviews();
     observeGifVideos();
+    autoRequestMissingFiles();
     if (state.chatSearch && !inChatSearchExpand) runChatSearch(false);
+  }
+
+  const autoFetchedFileIds = new Set();
+  function autoRequestMissingFiles() {
+    if (!state.auth.authenticated || !state.status.connected || !state.activeConvo) return;
+    if (typeof api()?.RequestFileFetch !== "function") return;
+    const visible = getVisibleMessages();
+    let requested = 0;
+    for (let i = visible.length - 1; i >= 0 && requested < 5; i--) {
+      const m = visible[i];
+      if (!m || !m.isFile || m.filePath || m.isOutgoing || !m.messageId) continue;
+      if (autoFetchedFileIds.has(m.messageId)) continue;
+      autoFetchedFileIds.add(m.messageId);
+      requested++;
+      api().RequestFileFetch(m.messageId).catch(() => {});
+    }
   }
 
   function appendMessageToTimeline(msg) {
@@ -9795,6 +9816,32 @@
         return;
       }
 
+      const fetchBtn = e.target.closest("[data-fetch-file]");
+      if (fetchBtn) {
+        const mid = fetchBtn.dataset.fetchFile;
+        if (mid && typeof api()?.RequestFileFetch === "function") {
+          fetchBtn.disabled = true;
+          fetchBtn.textContent = "Requesting…";
+          api().RequestFileFetch(mid).then((st) => {
+            if (st === "requested") {
+              fetchBtn.textContent = "Downloading…";
+            } else if (st === "sender-offline") {
+              fetchBtn.disabled = false;
+              fetchBtn.textContent = "Download";
+              showToast("Sender is offline — will download when they come online", "", 3000);
+            } else {
+              fetchBtn.disabled = false;
+              fetchBtn.textContent = "Download";
+            }
+          }).catch((err) => {
+            fetchBtn.disabled = false;
+            fetchBtn.textContent = "Download";
+            showToast(String(err).replace(/^Error:\s*/i, ""), "error", 3000);
+          });
+        }
+        return;
+      }
+
       const retryBtn = e.target.closest("[data-retry-file]");
       if (retryBtn) {
         const fp = retryBtn.dataset.retryFile;
@@ -11957,6 +12004,22 @@
 
   function wireEvents() {
     if (!window.runtime || !window.runtime.EventsOn) return;
+
+    window.runtime.EventsOn("om:files-dropped", (items) => {
+      if (!state.auth.authenticated || !state.activeConvo || !Array.isArray(items) || !items.length) return;
+      for (const it of items) {
+        if (!it || !it.path) continue;
+        const name = it.name || String(it.path).split(/[\\/]/).pop() || "file";
+        const sizeBytes = Number(it.size || 0);
+        const sub = sizeBytes >= 1024 * 1024
+          ? `${(sizeBytes / (1024 * 1024)).toFixed(1)} MB`
+          : `${Math.max(1, Math.round(sizeBytes / 1024))} KB`;
+        const thumbUrl = isImagePath(name) ? localMediaUrl(it.path, 160) : "";
+        addPendingAttachment({ path: it.path, name, thumbUrl, sub });
+      }
+      renderAttachQueue();
+      $("composerInput")?.focus();
+    });
 
     window.runtime.EventsOn("om:message", (msg) => {
       if (!msg) return;
