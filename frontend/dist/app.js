@@ -8356,7 +8356,7 @@
     if (!state.draftConfig) return false;
     if (profileDraft.dirty || profileDraft.photoPath || profileDraft.removePhoto) return true;
     const eff = collectEffectiveSettingsDraft();
-    const base = state.config || {};
+    const base = state.settingsBaseline || state.config || {};
     const keys = new Set([...Object.keys(base), ...Object.keys(eff)]);
     for (const k of keys) {
       const a = base[k];
@@ -8441,6 +8441,7 @@
   function openSettings(initialTab = "") {
     state.draftConfig = { ...state.config };
     syncSettingsUI(state.draftConfig);
+    state.settingsBaseline = collectEffectiveSettingsDraft();
     const tab = typeof initialTab === "string" && initialTab ? initialTab : "";
     if (tab) {
       document.querySelectorAll("#settingsNav .settings-nav-btn").forEach((b) =>
@@ -8461,6 +8462,7 @@
   function closeSettings(revert = true) {
     if (revert) applyAppearance(state.config);
     state.draftConfig = null;
+    state.settingsBaseline = null;
     $("settingsBackdrop").classList.add("hidden");
   }
 
