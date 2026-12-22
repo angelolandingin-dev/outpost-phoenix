@@ -1578,9 +1578,12 @@ func resolveMessageIdentity(m *Message, meta *MetadataCache, selfName string) {
 	peerIsNumeric := peerUID > 0
 	var matchedContact *Contact
 	if meta != nil {
-		if peer != "" && !peerIsNumeric {
-			if c, ok := meta.UsersByName[strings.ToLower(peer)]; ok {
-				copyC := c
+		// In Outpost Phoenix, user_id is the canonical ServerUserID. Prefer matching
+		// by ServerUserID first so renaming a contact merges all historical rows into
+		// one conversation instead of splitting old vs new display names.
+		if m.UserID > 0 {
+			if cSrv, okSrv := meta.UsersByServerID[m.UserID]; okSrv && cSrv.DisplayName != "" {
+				copyC := cSrv
 				matchedContact = &copyC
 			}
 		}
@@ -1590,31 +1593,25 @@ func resolveMessageIdentity(m *Message, meta *MetadataCache, selfName string) {
 				matchedContact = &copyC
 			}
 		}
+		if matchedContact == nil && peer != "" && !peerIsNumeric {
+			if c, ok := meta.UsersByName[strings.ToLower(peer)]; ok {
+				copyC := c
+				matchedContact = &copyC
+			}
+		}
 		if matchedContact == nil && m.UserID > 0 {
-			// Check server_user_id first, verify against from/to when possible
-			cSrv, okSrv := meta.UsersByServerID[m.UserID]
-			cLoc, okLoc := meta.UsersByLocalID[m.UserID]
-			if okSrv && (peer == "" || peerIsNumeric || strings.EqualFold(cSrv.DisplayName, peer)) {
-				copyC := cSrv
-				matchedContact = &copyC
-			} else if okLoc && (peer == "" || strings.EqualFold(cLoc.DisplayName, peer)) {
-				copyC := cLoc
-				matchedContact = &copyC
-			} else if (peer == "" || peerIsNumeric) && okSrv {
-				copyC := cSrv
-				matchedContact = &copyC
-			} else if peer == "" && okLoc {
+			if cLoc, okLoc := meta.UsersByLocalID[m.UserID]; okLoc && (peer == "" || strings.EqualFold(cLoc.DisplayName, peer)) {
 				copyC := cLoc
 				matchedContact = &copyC
 			}
 		}
 	}
 
-	if matchedContact != nil && (peer == "" || peerIsNumeric) && matchedContact.DisplayName != "" {
+	if matchedContact != nil && matchedContact.DisplayName != "" {
 		peer = matchedContact.DisplayName
-		if !m.IsOutgoing && parseNumericPeerID(m.From) > 0 {
+		if !m.IsOutgoing && (parseNumericPeerID(m.From) > 0 || m.UserID > 0) {
 			m.From = matchedContact.DisplayName
-		} else if m.IsOutgoing && parseNumericPeerID(m.To) > 0 {
+		} else if m.IsOutgoing && (parseNumericPeerID(m.To) > 0 || m.UserID > 0) {
 			m.To = matchedContact.DisplayName
 		}
 	}
