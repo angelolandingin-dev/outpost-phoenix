@@ -312,3 +312,97 @@ func saveConfigFile(cfg AppConfig) error {
 	}
 	return writeFileAtomic(p, data, 0o600)
 }
+
+type AccountPrefs struct {
+	StarredKeys     []string `json:"starredKeys"`
+	PinnedConvos    []string `json:"pinnedConvos"`
+	LeftRooms       []string `json:"leftRooms,omitempty"`
+	MutedConvos     []string `json:"mutedConvos"`
+	RecentConvos    []string `json:"recentConvos"`
+	PersonalMessage string   `json:"personalMessage"`
+}
+
+func accountPrefsFromConfig(cfg AppConfig) AccountPrefs {
+	cp := func(in []string) []string {
+		if len(in) == 0 {
+			return []string{}
+		}
+		out := make([]string, len(in))
+		copy(out, in)
+		return out
+	}
+	return AccountPrefs{
+		StarredKeys:     cp(cfg.StarredKeys),
+		PinnedConvos:    cp(cfg.PinnedConvos),
+		LeftRooms:       cp(cfg.LeftRooms),
+		MutedConvos:     cp(cfg.MutedConvos),
+		RecentConvos:    cp(cfg.RecentConvos),
+		PersonalMessage: cfg.PersonalMessage,
+	}
+}
+
+func applyAccountPrefsToConfig(cfg *AppConfig, p AccountPrefs) {
+	if cfg == nil {
+		return
+	}
+	cp := func(in []string) []string {
+		if len(in) == 0 {
+			return []string{}
+		}
+		out := make([]string, len(in))
+		copy(out, in)
+		return out
+	}
+	cfg.StarredKeys = cp(p.StarredKeys)
+	cfg.PinnedConvos = cp(p.PinnedConvos)
+	cfg.LeftRooms = cp(p.LeftRooms)
+	cfg.MutedConvos = cp(p.MutedConvos)
+	cfg.RecentConvos = cp(p.RecentConvos)
+	cfg.PersonalMessage = p.PersonalMessage
+}
+
+func clearAccountPrefsOnConfig(cfg *AppConfig) {
+	applyAccountPrefsToConfig(cfg, AccountPrefs{})
+}
+
+func accountPrefsPath(profileDir string) string {
+	if profileDir == "" {
+		return ""
+	}
+	return filepath.Join(profileDir, "account_prefs.json")
+}
+
+func loadAccountPrefs(profileDir string) (AccountPrefs, bool) {
+	p := accountPrefsPath(profileDir)
+	if p == "" {
+		return AccountPrefs{}, false
+	}
+	data, err := os.ReadFile(p)
+	if err != nil {
+		return AccountPrefs{}, false
+	}
+	var prefs AccountPrefs
+	if err := json.Unmarshal(data, &prefs); err != nil {
+		return AccountPrefs{}, false
+	}
+	return prefs, true
+}
+
+func saveAccountPrefs(profileDir string, cfg AppConfig) error {
+	p := accountPrefsPath(profileDir)
+	if p == "" {
+		return nil
+	}
+	data, err := json.MarshalIndent(accountPrefsFromConfig(cfg), "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(p, data, 0o600)
+}
+
+func saveConfigWithProfile(cfg AppConfig, profileDir string) error {
+	if profileDir != "" {
+		_ = saveAccountPrefs(profileDir, cfg)
+	}
+	return saveConfigFile(cfg)
+}

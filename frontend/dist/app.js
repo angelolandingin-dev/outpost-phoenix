@@ -10286,7 +10286,7 @@
       const wasAuthed = Boolean(state.auth && state.auth.authenticated);
       state.auth = auth;
       renderAuthView();
-      if (!wasAuthed && auth.authenticated && !state.messages.length) {
+      if (!wasAuthed && auth.authenticated) {
         api()?.GetBootstrap?.().then((d) => hydrate(d, true)).catch(() => {});
       }
     });
