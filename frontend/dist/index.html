@@ -302,6 +302,7 @@
             <button class="tool-btn" id="emojiComposerBtn" title="Insert emoji / emote">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>
             </button>
+            <button class="tool-btn gif-tool-btn" id="gifComposerBtn" title="Search &amp; send GIFs (KLIPY)" aria-label="Search and send GIFs">GIF</button>
             <button class="tool-btn" id="presetBtn" title="Preset messages">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
             </button>
@@ -390,6 +391,31 @@
     </div>
     <div class="emoji-cats" id="emojiCats"></div>
     <div class="emoji-grid" id="emojiGrid"></div>
+  </div>
+
+  <!-- Native GIF Search Picker (KLIPY) -->
+  <div class="gif-panel hidden" id="gifPanel" role="dialog" aria-label="GIF picker">
+    <div class="gif-panel-head">
+      <div class="gif-search-wrap">
+        <svg class="gif-search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <input type="text" id="gifSearchInput" placeholder="Search KLIPY GIFs…" autocomplete="off" />
+        <button type="button" class="gif-clear-btn hidden" id="gifClearBtn" title="Clear search" aria-label="Clear search">✕</button>
+      </div>
+    </div>
+    <div class="gif-grid-wrap" id="gifGridWrap">
+      <div class="gif-grid" id="gifGrid"></div>
+      <div class="gif-status hidden" id="gifStatus"></div>
+      <div class="gif-more-wrap hidden" id="gifMoreWrap">
+        <button type="button" class="btn-ghost gif-more-btn" id="gifLoadMoreBtn">Load more GIFs</button>
+      </div>
+    </div>
+    <div class="gif-panel-foot">
+      <span class="gif-hint" id="gifHint">Trending</span>
+      <span class="gif-attribution" title="GIF search powered by KLIPY">
+        <span class="gif-attr-label">Powered by</span>
+        <span class="gif-attr-brand">KLIPY</span>
+      </span>
+    </div>
   </div>
 
   <!-- Unified Right-Click Context Menu -->
@@ -1141,6 +1167,17 @@
 
           <!-- Tab 7: Advanced -->
           <div class="settings-pane" data-spane="advanced">
+            <div class="setting-section">
+              <div class="section-label">GIF Search (KLIPY)</div>
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">KLIPY API Key</div>
+                  <div class="setting-desc">Optional override for native GIF search (leave blank to use the built-in key)</div>
+                </div>
+                <input type="password" id="klipyApiKeyInput" class="klipy-key-input" placeholder="Using built-in key" autocomplete="off" spellcheck="false" />
+              </div>
+            </div>
+
             <div class="setting-section">
               <div class="section-label">Custom CSS &amp; Theme Sharing</div>
               <textarea id="customCssInput" class="custom-css-area" rows="5" spellcheck="false" placeholder="/* Override any CSS variable or selector, e.g. :root { --bg-canvas: #0b0d12; } */"></textarea>

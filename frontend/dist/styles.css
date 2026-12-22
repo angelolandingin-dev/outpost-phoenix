@@ -1824,6 +1824,240 @@ body.resizing-panels * {
   white-space: nowrap;
 }
 
+/* ================= NATIVE GIF PICKER (KLIPY) ================= */
+.gif-tool-btn {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  width: auto;
+  padding: 0 7px;
+}
+
+.gif-panel {
+  position: fixed;
+  width: 376px;
+  max-height: min(440px, calc(100vh - 24px));
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  z-index: 95;
+}
+
+.gif-panel-head {
+  flex-shrink: 0;
+  padding: 10px 10px 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.gif-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.gif-search-icon {
+  position: absolute;
+  left: 10px;
+  color: var(--text-3);
+  pointer-events: none;
+}
+
+.gif-search-wrap input {
+  width: 100%;
+  height: 32px;
+  padding: 0 28px 0 30px;
+  border-radius: 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+  color: var(--text-1);
+  user-select: text;
+}
+
+.gif-search-wrap input:focus {
+  border-color: var(--accent-border);
+  outline: none;
+}
+
+.gif-clear-btn {
+  position: absolute;
+  right: 6px;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.gif-clear-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-1);
+}
+
+.gif-grid-wrap {
+  flex: 1;
+  overflow-y: auto;
+  padding: 8px;
+  min-height: 220px;
+}
+
+.gif-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.gif-tile {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  overflow: hidden;
+  background: var(--bg-surface);
+  background-size: cover;
+  background-position: center;
+  cursor: pointer;
+  aspect-ratio: 4 / 3;
+  transition: transform 110ms ease, border-color 110ms ease;
+}
+
+.gif-tile:hover,
+.gif-tile:focus-visible {
+  border-color: var(--accent);
+  transform: translateY(-1px);
+  outline: none;
+}
+
+.gif-tile img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.gif-status {
+  padding: 28px 14px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.gif-status.error {
+  color: var(--red);
+}
+
+.gif-more-wrap {
+  padding: 10px 0 4px;
+  display: flex;
+  justify-content: center;
+}
+
+.gif-more-btn {
+  font-size: 11.5px;
+  height: 28px;
+  padding: 0 12px;
+}
+
+.gif-panel-foot {
+  flex-shrink: 0;
+  padding: 7px 11px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-surface);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.gif-attribution {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  user-select: none;
+}
+
+.gif-attr-label {
+  font-size: 10.5px;
+  color: var(--text-3);
+}
+
+.gif-attr-brand {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: linear-gradient(135deg, #7c3aed, #a855f7);
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+}
+
+/* Inline GIF Embed in Chat Timeline */
+.gif-embed-card {
+  position: relative;
+  display: inline-block;
+  max-width: min(320px, 100%);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  line-height: 0;
+  cursor: pointer;
+}
+
+.gif-embed-video,
+.gif-embed-img {
+  display: block;
+  max-width: 100%;
+  max-height: 280px;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+}
+
+.gif-embed-badge {
+  position: absolute;
+  left: 7px;
+  bottom: 7px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: rgba(10, 11, 15, 0.72);
+  color: #f3f4f6;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  line-height: 1.2;
+  pointer-events: none;
+  opacity: 0.85;
+  transition: opacity 140ms ease;
+}
+
+.gif-embed-card:hover .gif-embed-badge {
+  opacity: 1;
+}
+
+.klipy-key-input {
+  width: 220px;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  color: var(--text-1);
+  font-size: 12px;
+  font-family: var(--font-mono);
+}
+
 .emoji-cat-btn:hover {
   color: var(--text-1);
   background: var(--bg-hover);

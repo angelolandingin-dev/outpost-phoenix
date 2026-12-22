@@ -72,6 +72,7 @@ type AppConfig struct {
 	AutoCheckUpdates   bool     `json:"autoCheckUpdates"`
 	IncludePrereleases bool     `json:"includePrereleases"`
 	PersonalMessage    string   `json:"personalMessage"`
+	KlipyAPIKey        string   `json:"klipyApiKey,omitempty"`
 }
 
 func defaultConfig() AppConfig {
