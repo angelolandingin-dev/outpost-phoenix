@@ -134,6 +134,10 @@
       desktopNotifications: true,
       notificationPreview: true,
       doNotDisturb: false,
+      dndUntil: 0,
+      dndScheduleEnabled: false,
+      dndStart: "22:00",
+      dndEnd: "08:00",
       flashTaskbar: true,
       peopleOnlineOnly: true,
       soundEnabled: true,
@@ -148,6 +152,9 @@
       starredKeys: [],
       pinnedConvos: [],
       mutedConvos: [],
+      archivedConvos: [],
+      convoNotifyModes: {},
+      convoMuteUntil: {},
       quickEmojis: ["❤️", "😂", "👍", "😮", "😢", "🔥", "🙏"],
       autoCheckUpdates: true,
       includePrereleases: false,
@@ -156,6 +163,7 @@
     status: { version: "0.2.0", repoUrl: "", selfName: "", myStatus: "Online", serverAddr: "" },
     update: null,
     tab: "all",
+    archivedExpanded: false,
     unreadOnly: false,
     onlineOnly: true,
     activeConvo: "",
@@ -417,8 +425,38 @@
     return esc(initials(name));
   }
 
+  function parseHHMMMinutes(str, fallbackMin) {
+    const m = /^(\d{2}):(\d{2})$/.exec(String(str || "").trim());
+    if (!m) return fallbackMin;
+    const hh = Number(m[1]);
+    const mm = Number(m[2]);
+    if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return fallbackMin;
+    return hh * 60 + mm;
+  }
+
+  function isDndActive(cfg = state.config) {
+    if (!cfg) return false;
+    if (cfg.doNotDisturb) return true;
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (Number(cfg.dndUntil || 0) > nowSec) return true;
+    if (cfg.dndScheduleEnabled) {
+      const startMin = parseHHMMMinutes(cfg.dndStart, 22 * 60);
+      const endMin = parseHHMMMinutes(cfg.dndEnd, 8 * 60);
+      if (startMin !== endMin) {
+        const now = new Date();
+        const nowMin = now.getHours() * 60 + now.getMinutes();
+        if (startMin < endMin) {
+          if (nowMin >= startMin && nowMin < endMin) return true;
+        } else {
+          if (nowMin >= startMin || nowMin < endMin) return true;
+        }
+      }
+    }
+    return false;
+  }
+
   function pushPersistentNotif({ convoKey = "", sender = "Outpost Phoenix", text = "", urgent = false }) {
-    if (state.config.doNotDisturb) return;
+    if (isDndActive()) return;
     if (!urgent && state.config.desktopNotifications === false) return;
 
     const showFull = state.config.notificationPreview !== false;
@@ -1259,7 +1297,7 @@
   }
 
   function playMessageSound(force = false) {
-    if (!force && (state.config.doNotDisturb || !state.config.soundEnabled)) return;
+    if (!force && (isDndActive() || !state.config.soundEnabled)) return;
     const cfg = state.draftConfig || state.config;
     const preset = cfg.soundPreset || "chime";
     const vol = Math.max(0.1, Math.min(1, Number(cfg.soundVolume || 75) / 100));
@@ -1361,7 +1399,7 @@
   }
 
   function playBuzzSound(force = false) {
-    if (!force && (state.config.doNotDisturb || !state.config.soundEnabled)) return;
+    if (!force && (isDndActive() || !state.config.soundEnabled)) return;
     const cfg = state.draftConfig || state.config;
     const preset = normalizeBuzzSound(cfg.buzzSound);
     const vol = Math.max(0.1, Math.min(1, Number(cfg.soundVolume || 75) / 100));
@@ -2303,7 +2341,7 @@
       selectConversation(convoKey);
     }
 
-    if (!hideSettingsDuringPreview && cfg.buzzBringToFront !== false && !cfg.doNotDisturb) {
+    if (!hideSettingsDuringPreview && cfg.buzzBringToFront !== false && !isDndActive(cfg)) {
       api()?.PopWindowForBuzz?.();
     }
 
@@ -2843,8 +2881,156 @@
     return (state.config.pinnedConvos || []).includes(key);
   }
 
+  let expireMuteSaveTimer = null;
+
+  function scheduleExpireMuteSave() {
+    clearTimeout(expireMuteSaveTimer);
+    expireMuteSaveTimer = setTimeout(() => {
+      api()?.SaveConfig(state.config)?.catch?.(() => {});
+    }, 300);
+  }
+
+  function getConvoNotifyMode(key) {
+    if (!key) return "all";
+    const modes = state.config.convoNotifyModes || {};
+    const mutes = state.config.convoMuteUntil || {};
+    let mode = modes[key] || ((state.config.mutedConvos || []).includes(key) ? "muted" : "all");
+    if (mode === "muted") {
+      const until = Number(mutes[key] || 0);
+      if (until > 0 && Date.now() / 1000 >= until) {
+        if (state.config.convoNotifyModes) delete state.config.convoNotifyModes[key];
+        if (state.config.convoMuteUntil) delete state.config.convoMuteUntil[key];
+        state.config.mutedConvos = (state.config.mutedConvos || []).filter((k) => k !== key);
+        scheduleExpireMuteSave();
+        return "all";
+      }
+    }
+    return mode === "muted" || mode === "mentions" ? mode : "all";
+  }
+
   function isConvoMuted(key) {
-    return (state.config.mutedConvos || []).includes(key);
+    return getConvoNotifyMode(key) === "muted";
+  }
+
+  function formatMuteRemaining(untilSec) {
+    const rem = Math.max(0, Math.ceil((Number(untilSec || 0) - Date.now() / 1000) / 60));
+    if (rem <= 0) return "";
+    if (rem < 60) return `${rem}m left`;
+    const hrs = Math.ceil(rem / 60);
+    return `${hrs}h left`;
+  }
+
+  function doesMessageMentionMe(msg) {
+    const body = cleanBody(msg);
+    if (!body || !body.includes("@")) return false;
+    const tokens = ["all", "everyone"];
+    const candidates = [
+      state.status?.selfName,
+      state.auth?.displayName,
+      state.auth?.username,
+      state.config?.username,
+    ];
+    for (const c of candidates) {
+      const t = String(c || "").trim();
+      if (t) tokens.push(t);
+    }
+    const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    for (const tok of tokens) {
+      const re = new RegExp(`(?:^|[\\s([{"'.,!?;:])@${escRe(tok)}(?=$|[\\s)\\]}"'.,!?;:])`, "i");
+      if (re.test(body)) return true;
+    }
+    return false;
+  }
+
+  function shouldNotifyForMessage(msg, key) {
+    if (isDndActive()) return false;
+    const mode = getConvoNotifyMode(key);
+    if (mode === "muted") return false;
+    if (mode === "mentions") return doesMessageMentionMe(msg);
+    return true;
+  }
+
+  async function setConvoNotifyMode(key, mode, durationSec = 0) {
+    if (!key) return;
+    if (!state.config.convoNotifyModes || typeof state.config.convoNotifyModes !== "object") {
+      state.config.convoNotifyModes = {};
+    }
+    if (!state.config.convoMuteUntil || typeof state.config.convoMuteUntil !== "object") {
+      state.config.convoMuteUntil = {};
+    }
+    const list = new Set(state.config.mutedConvos || []);
+    let toastMsg = "Notifications: All messages";
+    if (mode === "muted") {
+      state.config.convoNotifyModes[key] = "muted";
+      const until = durationSec > 0 ? Math.floor(Date.now() / 1000) + durationSec : 0;
+      if (until > 0) {
+        state.config.convoMuteUntil[key] = until;
+        const hrs = Math.round(durationSec / 3600);
+        toastMsg = `Muted for ${hrs} hour${hrs === 1 ? "" : "s"}`;
+      } else {
+        delete state.config.convoMuteUntil[key];
+        toastMsg = "Muted until unmuted";
+      }
+      list.add(key);
+    } else if (mode === "mentions") {
+      state.config.convoNotifyModes[key] = "mentions";
+      delete state.config.convoMuteUntil[key];
+      list.delete(key);
+      toastMsg = "Notifications: Mentions only";
+    } else {
+      delete state.config.convoNotifyModes[key];
+      delete state.config.convoMuteUntil[key];
+      list.delete(key);
+    }
+    state.config.mutedConvos = Array.from(list);
+    renderSidebar();
+    if (state.inspectorOpen) renderInspector();
+    syncTaskbarUnreadBadge();
+    showToast(toastMsg, "success", 1800);
+    await api()?.SaveConfig(state.config);
+  }
+
+  function buildNotifySubmenuItems(key) {
+    const mode = getConvoNotifyMode(key);
+    const until = Number(state.config.convoMuteUntil?.[key] || 0);
+    return [
+      { label: "All messages", checked: mode === "all", action: () => setConvoNotifyMode(key, "all", 0) },
+      { label: "Mentions only", checked: mode === "mentions", action: () => setConvoNotifyMode(key, "mentions", 0) },
+      { sep: true },
+      { label: "Mute for 1 hour", action: () => setConvoNotifyMode(key, "muted", 3600) },
+      { label: "Mute for 8 hours", action: () => setConvoNotifyMode(key, "muted", 8 * 3600) },
+      { label: "Mute for 24 hours", action: () => setConvoNotifyMode(key, "muted", 24 * 3600) },
+      { label: "Mute until unmuted", checked: mode === "muted" && !until, action: () => setConvoNotifyMode(key, "muted", 0) },
+    ];
+  }
+
+  function getNotifyMenuMeta(key) {
+    const mode = getConvoNotifyMode(key);
+    if (mode === "mentions") return "@";
+    if (mode === "muted") {
+      const until = Number(state.config.convoMuteUntil?.[key] || 0);
+      return until > 0 ? formatMuteRemaining(until) : "Muted";
+    }
+    return "";
+  }
+
+  function isConvoArchived(key) {
+    return String(key || "").startsWith("dm:") && (state.config.archivedConvos || []).includes(key);
+  }
+
+  async function setConvoArchived(key, archived, silent = false) {
+    if (!key || !String(key).startsWith("dm:")) return;
+    const list = new Set(state.config.archivedConvos || []);
+    const had = list.has(key);
+    if (archived) list.add(key);
+    else list.delete(key);
+    if (had === archived) return;
+    state.config.archivedConvos = Array.from(list);
+    renderSidebar();
+    if (!silent) {
+      showToast(archived ? "Chat archived" : "Chat unarchived", "success", 1800);
+    }
+    await api()?.SaveConfig(state.config);
   }
 
   async function togglePinConvo(key) {
@@ -2889,13 +3075,8 @@
   }
 
   async function toggleMuteConvo(key) {
-    const list = new Set(state.config.mutedConvos || []);
-    if (list.has(key)) list.delete(key);
-    else list.add(key);
-    state.config.mutedConvos = Array.from(list);
-    renderSidebar();
-    syncTaskbarUnreadBadge();
-    await api()?.SaveConfig(state.config);
+    const next = isConvoMuted(key) ? "all" : "muted";
+    await setConvoNotifyMode(key, next, 0);
   }
 
   function looksLikeRawGroupKey(s) {
@@ -3487,7 +3668,14 @@
       );
     });
 
-    if (!filtered.length) {
+    const activeRows = [];
+    const archivedRows = [];
+    for (const c of filtered) {
+      if (state.tab === "all" && isConvoArchived(c.key)) archivedRows.push(c);
+      else activeRows.push(c);
+    }
+
+    if (!activeRows.length && !archivedRows.length) {
       $("convoList").innerHTML = `<div class="sidebar-empty">${
         state.unreadOnly ? "All caught up — no unread chats" : "No matching conversations"
       }</div>`;
@@ -3495,56 +3683,79 @@
       return;
     }
 
-    $("convoList").innerHTML = filtered
-      .map((c) => {
-        const active = state.activeConvo === c.key ? "active" : "";
-        const unread = state.unreadByConvo.get(c.key) || 0;
-        const [fg, bg] = hashColor(c.title);
-        const sc = !c.isRoom ? statusClass(c.status) : "";
-        let preview = "No messages yet";
-        let stamp = "";
-        if (c.lastMsg) {
-          const body = cleanBody(c.lastMsg);
-          const prefix = c.lastMsg.isOutgoing
-            ? "You: "
-            : c.isRoom
-              ? `${c.lastMsg.from}: `
-              : "";
-          preview = body
-            ? prefix + body
-            : c.lastMsg.fileName
-              ? `${prefix}📎 ${c.lastMsg.fileName}`
-              : c.lastMsg.isVoiceCall
-                ? `${prefix}Voice call`
-                : "Message";
-          stamp = formatShortStamp(c.lastMsg.date, c.lastMsg.time);
-        }
+    const renderConvoRowHtml = (c) => {
+      const active = state.activeConvo === c.key ? "active" : "";
+      const unread = state.unreadByConvo.get(c.key) || 0;
+      const [fg, bg] = hashColor(c.title);
+      const sc = !c.isRoom ? statusClass(c.status) : "";
+      const notifyMode = getConvoNotifyMode(c.key);
+      let notifyFlagHtml = "";
+      if (notifyMode === "muted") {
+        const until = Number(state.config.convoMuteUntil?.[c.key] || 0);
+        const rem = until > 0 ? formatMuteRemaining(until) : "";
+        const tip = rem ? `Muted (${rem})` : "Muted";
+        notifyFlagHtml = `<span class="convo-flag convo-flag-muted" title="${esc(tip)}">🔇</span>`;
+      } else if (notifyMode === "mentions") {
+        notifyFlagHtml = `<span class="convo-flag convo-flag-mentions" title="Mentions only">@</span>`;
+      }
+      let preview = "No messages yet";
+      let stamp = "";
+      if (c.lastMsg) {
+        const body = cleanBody(c.lastMsg);
+        const prefix = c.lastMsg.isOutgoing
+          ? "You: "
+          : c.isRoom
+            ? `${c.lastMsg.from}: `
+            : "";
+        preview = body
+          ? prefix + body
+          : c.lastMsg.fileName
+            ? `${prefix}📎 ${c.lastMsg.fileName}`
+            : c.lastMsg.isVoiceCall
+              ? `${prefix}Voice call`
+              : "Message";
+        stamp = formatShortStamp(c.lastMsg.date, c.lastMsg.time);
+      }
 
-        return `
-          <button class="convo-row ${active} ${unread > 0 ? "unread" : ""}" data-convo="${esc(c.key)}">
-            <div class="avatar-wrap">
-              <div class="avatar" style="color:${fg};background:${bg};">
-                ${avatarInner(c.title, c.isRoom)}
-              </div>
-              ${sc ? `<span class="avatar-presence ${sc}"></span>` : ""}
+      return `
+        <button class="convo-row ${active} ${unread > 0 ? "unread" : ""}" data-convo="${esc(c.key)}">
+          <div class="avatar-wrap">
+            <div class="avatar" style="color:${fg};background:${bg};">
+              ${avatarInner(c.title, c.isRoom)}
             </div>
-            <div class="convo-main">
-              <div class="convo-top">
-                <span class="convo-title">${esc(c.title)}</span>
-                <span class="convo-time">${esc(stamp)}</span>
-              </div>
-              <div class="convo-bottom">
-                <span class="convo-preview">${esc(preview)}</span>
-                <span class="convo-badges">
-                  ${isConvoPinned(c.key) ? `<span class="convo-flag" title="Pinned">📌</span>` : ""}
-                  ${isConvoMuted(c.key) ? `<span class="convo-flag" title="Muted">🔇</span>` : ""}
-                  ${unread > 0 ? `<span class="unread-pill">${unread}</span>` : ""}
-                </span>
-              </div>
+            ${sc ? `<span class="avatar-presence ${sc}"></span>` : ""}
+          </div>
+          <div class="convo-main">
+            <div class="convo-top">
+              <span class="convo-title">${esc(c.title)}</span>
+              <span class="convo-time">${esc(stamp)}</span>
             </div>
-          </button>`;
-      })
-      .join("");
+            <div class="convo-bottom">
+              <span class="convo-preview">${esc(preview)}</span>
+              <span class="convo-badges">
+                ${isConvoPinned(c.key) ? `<span class="convo-flag" title="Pinned">📌</span>` : ""}
+                ${notifyFlagHtml}
+                ${unread > 0 ? `<span class="unread-pill">${unread}</span>` : ""}
+              </span>
+            </div>
+          </div>
+        </button>`;
+    };
+
+    let listHtml = activeRows.map(renderConvoRowHtml).join("");
+    if (archivedRows.length > 0) {
+      const expanded = Boolean(state.archivedExpanded || q);
+      listHtml += `
+        <button type="button" class="archived-toggle-row ${expanded ? "open" : ""}" data-toggle-archived="1" aria-expanded="${expanded ? "true" : "false"}">
+          <span class="archived-toggle-left">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/></svg>
+            <span>Archived (${archivedRows.length})</span>
+          </span>
+          <span class="archived-chevron">▸</span>
+        </button>
+        ${expanded ? `<div class="archived-convo-list">${archivedRows.map(renderConvoRowHtml).join("")}</div>` : ""}`;
+    }
+    $("convoList").innerHTML = listHtml;
     renderRecentTabs(convos);
   }
 
@@ -4256,7 +4467,10 @@
 
     const data = buildInspectorData(cur);
     const pinned = isConvoPinned(cur.key);
-    const muted = isConvoMuted(cur.key);
+    const notifyMode = getConvoNotifyMode(cur.key);
+    const notifyActive = notifyMode !== "all";
+    const notifyLabel = notifyMode === "muted" ? "Muted" : notifyMode === "mentions" ? "Mentions" : "Mute";
+    const notifyTitle = notifyMode === "muted" ? "Notification settings (Muted)" : notifyMode === "mentions" ? "Notification settings (Mentions only)" : "Notification settings";
     const selfRole = cur.isRoom ? getSelfRoomRole(cur) : "";
     const isRoomOwner = selfRole === "O";
     const isRoomAdmin = selfRole === "O" || selfRole === "A";
@@ -4288,7 +4502,7 @@
           <div class="inspector-sub">${esc(cur.isRoom ? `${cur.members.length} members` : ([cur.group, statusLabel].filter(Boolean).join(" · ") || "Direct message"))}</div>
           <div class="insp-actions">
             <button class="insp-act-btn ${pinned ? "active" : ""}" data-insp-act="pin" title="${pinned ? "Unpin" : "Pin to top"}">${pinned ? "Pinned" : "Pin"}</button>
-            <button class="insp-act-btn ${muted ? "active" : ""}" data-insp-act="mute" title="${muted ? "Unmute" : "Mute notifications"}">${muted ? "Muted" : "Mute"}</button>
+            <button class="insp-act-btn ${notifyActive ? "active" : ""}" data-insp-act="mute" title="${notifyTitle}">${notifyLabel}</button>
             <button class="insp-act-btn" data-insp-act="search" title="Search in chat (Ctrl+F)">Search</button>
             ${cur.isRoom
               ? (isRoomAdmin
@@ -4354,9 +4568,9 @@
       }
       const muteBtn = $("inspectorBody").querySelector('[data-insp-act="mute"]');
       if (muteBtn) {
-        muteBtn.classList.toggle("active", muted);
-        muteBtn.textContent = muted ? "Muted" : "Mute";
-        muteBtn.title = muted ? "Unmute" : "Mute notifications";
+        muteBtn.classList.toggle("active", notifyActive);
+        muteBtn.textContent = notifyLabel;
+        muteBtn.title = notifyTitle;
       }
       const searchEl = $("inspSearchInput");
       if (searchEl) {
@@ -6548,6 +6762,9 @@
         statusText,
         needAck: (mode === "chat" || mode === "file") && Boolean(state.needAck),
       });
+      if (cur && !cur.isRoom && (mode === "chat" || mode === "file" || mode === "buzz") && isConvoArchived(cur.key)) {
+        setConvoArchived(cur.key, false, true);
+      }
       if (mode === "chat") {
         $("composerInput").value = "";
         $("composerInput").style.height = "auto";
@@ -7356,7 +7573,24 @@
     html += items
       .map((it, idx) => {
         if (it.sep) return `<div class="ctx-sep"></div>`;
-        return `<button class="ctx-item ${it.danger ? "danger" : ""}" role="menuitem" data-ctx-idx="${idx}"><span>${esc(it.label)}</span></button>`;
+        if (Array.isArray(it.submenu)) {
+          const subHtml = it.submenu
+            .map((sub, sIdx) => {
+              if (sub.sep) return `<div class="ctx-sep"></div>`;
+              return `<button class="ctx-item ${sub.danger ? "danger" : ""}" role="menuitem" data-ctx-sub="${idx}:${sIdx}"><span class="ctx-item-label"><span class="ctx-check">${sub.checked ? "✓" : ""}</span><span>${esc(sub.label)}</span></span></button>`;
+            })
+            .join("");
+          return `<div class="ctx-submenu-wrap" data-ctx-wrap="${idx}">
+            <button class="ctx-item ctx-has-sub" role="menuitem" aria-haspopup="menu" aria-expanded="false" data-ctx-parent="${idx}">
+              <span>${esc(it.label)}</span>
+              ${it.meta ? `<span class="ctx-item-meta">${esc(it.meta)}</span>` : ""}
+              <span class="ctx-arrow">›</span>
+            </button>
+            <div class="ctx-submenu hidden" role="menu">${subHtml}</div>
+          </div>`;
+        }
+        const checkPrefix = it.checked !== undefined ? `<span class="ctx-check">${it.checked ? "✓" : ""}</span>` : "";
+        return `<button class="ctx-item ${it.danger ? "danger" : ""}" role="menuitem" data-ctx-idx="${idx}"><span class="ctx-item-label">${checkPrefix}<span>${esc(it.label)}</span></span></button>`;
       })
       .join("");
     menu.innerHTML = html;
@@ -7372,6 +7606,26 @@
     const top = Math.max(8, Math.min(vp.h - mh - 8, pt.y));
     menu.style.left = `${left}px`;
     menu.style.top = `${top}px`;
+
+    const openSubmenuWrap = (wrap) => {
+      menu.querySelectorAll(".ctx-submenu").forEach((s) => s.classList.add("hidden"));
+      menu.querySelectorAll(".ctx-has-sub").forEach((b) => b.setAttribute("aria-expanded", "false"));
+      if (!wrap) return;
+      const sub = wrap.querySelector(".ctx-submenu");
+      const btn = wrap.querySelector(".ctx-has-sub");
+      if (!sub) return;
+      sub.classList.remove("flip-left", "hidden");
+      if (btn) btn.setAttribute("aria-expanded", "true");
+      const subRect = uiRect(sub);
+      if (subRect.right > vp.w - 8) sub.classList.add("flip-left");
+    };
+    menu._openSubmenuWrap = openSubmenuWrap;
+    menu.querySelectorAll(".ctx-submenu-wrap").forEach((wrap) => {
+      wrap.onmouseenter = () => openSubmenuWrap(wrap);
+    });
+    menu.querySelectorAll(":scope > .ctx-item").forEach((btn) => {
+      btn.onmouseenter = () => openSubmenuWrap(null);
+    });
 
     const firstItem = menu.querySelector(".ctx-item");
     if (firstItem) firstItem.focus();
@@ -7537,6 +7791,39 @@
     $("renderMarkdownToggle").checked = cfg.renderMarkdown !== false;
     $("customCssInput").value = cfg.customCss || "";
     $("dndToggle").checked = Boolean(cfg.doNotDisturb);
+    const nowSec = Math.floor(Date.now() / 1000);
+    const dndUntil = Number(cfg.dndUntil || 0);
+    let activeDndPreset = "";
+    const dndTimedActive = dndUntil > nowSec;
+    if ($("dndTimedDesc")) {
+      if (dndTimedActive) {
+        const dt = new Date(dndUntil * 1000);
+        const hm = dt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: !cfg.use24Hour });
+        $("dndTimedDesc").textContent = `Paused until ${hm}`;
+      } else {
+        $("dndTimedDesc").textContent = "Pause notifications temporarily";
+      }
+    }
+    if (!dndTimedActive) state._dndPresetUI = "";
+    activeDndPreset = state._dndPresetUI || "";
+    document.querySelectorAll("#dndTimedPicker button").forEach((b) => {
+      const preset = b.dataset.dndPreset;
+      const isOff = preset === "off" && !dndTimedActive;
+      const isPresetMatch = dndTimedActive && preset === activeDndPreset;
+      b.classList.toggle("active", isOff || isPresetMatch);
+    });
+    if ($("dndScheduleToggle")) {
+      $("dndScheduleToggle").checked = Boolean(cfg.dndScheduleEnabled);
+    }
+    if ($("dndStartInput")) {
+      $("dndStartInput").value = cfg.dndStart || "22:00";
+    }
+    if ($("dndEndInput")) {
+      $("dndEndInput").value = cfg.dndEnd || "08:00";
+    }
+    if ($("dndScheduleTimesRow")) {
+      $("dndScheduleTimesRow").classList.toggle("hidden", !Boolean(cfg.dndScheduleEnabled));
+    }
     $("desktopNotifToggle").checked = cfg.desktopNotifications !== false;
     $("notifPreviewToggle").checked = cfg.notificationPreview !== false;
     $("flashTaskbarToggle").checked = cfg.flashTaskbar !== false;
@@ -7689,6 +7976,10 @@
       renderMarkdown: $("renderMarkdownToggle") ? $("renderMarkdownToggle").checked : state.draftConfig.renderMarkdown,
       customCss: $("customCssInput") ? $("customCssInput").value : state.draftConfig.customCss,
       doNotDisturb: $("dndToggle") ? $("dndToggle").checked : state.draftConfig.doNotDisturb,
+      dndUntil: Number(state.draftConfig.dndUntil || 0),
+      dndScheduleEnabled: $("dndScheduleToggle") ? $("dndScheduleToggle").checked : Boolean(state.draftConfig.dndScheduleEnabled),
+      dndStart: $("dndStartInput") ? ($("dndStartInput").value || "22:00") : (state.draftConfig.dndStart || "22:00"),
+      dndEnd: $("dndEndInput") ? ($("dndEndInput").value || "08:00") : (state.draftConfig.dndEnd || "08:00"),
       desktopNotifications: $("desktopNotifToggle") ? $("desktopNotifToggle").checked : state.draftConfig.desktopNotifications,
       notificationPreview: $("notifPreviewToggle") ? $("notifPreviewToggle").checked : state.draftConfig.notificationPreview,
       flashTaskbar: $("flashTaskbarToggle") ? $("flashTaskbarToggle").checked : state.draftConfig.flashTaskbar,
@@ -8075,6 +8366,10 @@
           return (myJ && ck === myJ) || (meName && (c.displayName || "").toLowerCase() === meName.toLowerCase());
         });
         $("personalMsgInput").value = (state.status.personalMessage || (selfContact && selfContact.personalMessage) || "").trim();
+        if ($("personalMsgClearSelect")) {
+          const saved = loadPersonalMsgExpiry();
+          $("personalMsgClearSelect").value = (saved && saved.expiresAt > Date.now() && saved.choice) ? saved.choice : "never";
+        }
       }
     };
 
@@ -8082,8 +8377,10 @@
       const inp = $("personalMsgInput");
       if (!inp) return;
       const val = inp.value.trim();
+      const clearChoice = $("personalMsgClearSelect") ? $("personalMsgClearSelect").value : "never";
       try {
         const res = await api().SetPersonalMessage(val);
+        savePersonalMsgExpiry(val ? clearChoice : "never");
         showToast(res?.detail || (val ? "Personal message updated" : "Personal message cleared"), "success", 1800);
         $("statusPopover").classList.add("hidden");
       } catch (err) {
@@ -8327,7 +8624,9 @@
         if (act === "pin") {
           togglePinConvo(cur.key).then(() => renderInspector());
         } else if (act === "mute") {
-          toggleMuteConvo(cur.key).then(() => renderInspector());
+          e.stopPropagation();
+          const rect = actBtn.getBoundingClientRect();
+          showContextMenu(rect.left, rect.bottom + 4, buildNotifySubmenuItems(cur.key), "", actBtn);
         } else if (act === "search") {
           $("chatSearchBar").classList.remove("hidden");
           $("chatSearchInput").focus();
@@ -8745,6 +9044,12 @@
     };
 
     $("convoList").onclick = (e) => {
+      const archBtn = e.target.closest("[data-toggle-archived]");
+      if (archBtn) {
+        state.archivedExpanded = !state.archivedExpanded;
+        renderSidebar();
+        return;
+      }
       const row = e.target.closest(".convo-row");
       if (!row) return;
       selectConversation(row.dataset.convo, row.dataset.jumpId || "", row.dataset.jumpKey || "");
@@ -9952,6 +10257,25 @@
       } else if (e.key === "End") {
         e.preventDefault();
         focusables[focusables.length - 1].focus();
+      } else if (e.key === "ArrowRight") {
+        const parentBtn = document.activeElement?.closest?.("[data-ctx-parent]");
+        if (parentBtn) {
+          e.preventDefault();
+          const wrap = parentBtn.closest(".ctx-submenu-wrap");
+          if (wrap && typeof menu._openSubmenuWrap === "function") {
+            menu._openSubmenuWrap(wrap);
+            const firstSub = wrap.querySelector(".ctx-submenu .ctx-item");
+            if (firstSub) firstSub.focus();
+          }
+        }
+      } else if (e.key === "ArrowLeft") {
+        const inSub = document.activeElement?.closest?.(".ctx-submenu");
+        if (inSub) {
+          e.preventDefault();
+          const wrap = inSub.closest(".ctx-submenu-wrap");
+          if (typeof menu._openSubmenuWrap === "function") menu._openSubmenuWrap(null);
+          wrap?.querySelector(".ctx-has-sub")?.focus();
+        }
       } else if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
@@ -9967,6 +10291,23 @@
         const mKey = rx.dataset.ctxMsg;
         closeContextMenu();
         sendReaction(mKey, em);
+        return;
+      }
+      const subBtn = e.target.closest("[data-ctx-sub]");
+      if (subBtn) {
+        const [pIdx, sIdx] = String(subBtn.dataset.ctxSub || "").split(":").map(Number);
+        const items = $("contextMenu")._ctxItems || [];
+        const subItem = items[pIdx]?.submenu?.[sIdx];
+        closeContextMenu();
+        if (subItem && typeof subItem.action === "function") subItem.action();
+        return;
+      }
+      const parentBtn = e.target.closest("[data-ctx-parent]");
+      if (parentBtn) {
+        const wrap = parentBtn.closest(".ctx-submenu-wrap");
+        if (wrap && typeof $("contextMenu")._openSubmenuWrap === "function") {
+          $("contextMenu")._openSubmenuWrap(wrap);
+        }
         return;
       }
       const btn = e.target.closest("[data-ctx-idx]");
@@ -10073,7 +10414,8 @@
             syncTaskbarUnreadBadge();
           }},
           { label: isConvoPinned(key) ? "Unpin Conversation" : "Pin to Top", action: () => togglePinConvo(key) },
-          { label: isConvoMuted(key) ? "Unmute Notifications" : "Mute Notifications", action: () => toggleMuteConvo(key) },
+          { label: "Notifications", meta: getNotifyMenuMeta(key), submenu: buildNotifySubmenuItems(key) },
+          ...(!isRoom ? [{ label: isConvoArchived(key) ? "Unarchive chat" : "Archive chat", action: () => setConvoArchived(key, !isConvoArchived(key)) }] : []),
           { sep: true },
           ...(!isRoom ? [{ label: "Send Buzz ⚡", action: () => { selectConversation(key); executeSend("buzz"); } }] : []),
           { label: "Inspect Details", action: () => { selectConversation(key); state.inspectorOpen = true; renderInspector(); } },
@@ -10094,7 +10436,8 @@
           { label: state.inspectorOpen ? "Hide Details Inspector" : "Show Details Inspector", action: () => { state.inspectorOpen = !state.inspectorOpen; renderInspector(); } },
           ...(cur ? [
             { label: isConvoPinned(cur.key) ? "Unpin Conversation" : "Pin to Top", action: () => togglePinConvo(cur.key) },
-            { label: isConvoMuted(cur.key) ? "Unmute Notifications" : "Mute Notifications", action: () => toggleMuteConvo(cur.key) },
+            { label: "Notifications", meta: getNotifyMenuMeta(cur.key), submenu: buildNotifySubmenuItems(cur.key) },
+            ...(!cur.isRoom ? [{ label: isConvoArchived(cur.key) ? "Unarchive chat" : "Archive chat", action: () => setConvoArchived(cur.key, !isConvoArchived(cur.key)) }] : []),
             { label: "Copy Conversation Name", action: () => { navigator.clipboard?.writeText(cur.title); showToast("Copied", "success", 1200); } },
             { label: "Export chat (Markdown)", action: () => exportConversation(cur.key, cur.title, "markdown") },
             { label: "Export chat (JSON)", action: () => exportConversation(cur.key, cur.title, "json") },
@@ -10569,6 +10912,61 @@
       $("wallpaperDimRange").onchange = () => updateSettingsDirtyUI();
     }
 
+    if ($("dndTimedPicker")) {
+      $("dndTimedPicker").onclick = (e) => {
+        const btn = e.target.closest("button[data-dnd-preset]");
+        if (!btn || !state.draftConfig) return;
+        const preset = btn.dataset.dndPreset;
+        const nowSec = Math.floor(Date.now() / 1000);
+        if (preset === "off") {
+          state.draftConfig.dndUntil = 0;
+          state._dndPresetUI = "";
+        } else if (preset === "1h") {
+          state.draftConfig.dndUntil = nowSec + 3600;
+          state._dndPresetUI = "1h";
+        } else if (preset === "4h") {
+          state.draftConfig.dndUntil = nowSec + 4 * 3600;
+          state._dndPresetUI = "4h";
+        } else if (preset === "9am") {
+          const target = new Date();
+          target.setHours(9, 0, 0, 0);
+          if (target.getTime() <= Date.now()) {
+            target.setDate(target.getDate() + 1);
+          }
+          state.draftConfig.dndUntil = Math.floor(target.getTime() / 1000);
+          state._dndPresetUI = "9am";
+        }
+        syncSettingsUI(state.draftConfig);
+      };
+    }
+
+    if ($("dndScheduleToggle")) {
+      $("dndScheduleToggle").onchange = () => {
+        if (!state.draftConfig) return;
+        state.draftConfig.dndScheduleEnabled = $("dndScheduleToggle").checked;
+        if ($("dndScheduleTimesRow")) {
+          $("dndScheduleTimesRow").classList.toggle("hidden", !state.draftConfig.dndScheduleEnabled);
+        }
+        updateSettingsDirtyUI();
+      };
+    }
+
+    if ($("dndStartInput")) {
+      $("dndStartInput").onchange = () => {
+        if (!state.draftConfig) return;
+        state.draftConfig.dndStart = $("dndStartInput").value || "22:00";
+        updateSettingsDirtyUI();
+      };
+    }
+
+    if ($("dndEndInput")) {
+      $("dndEndInput").onchange = () => {
+        if (!state.draftConfig) return;
+        state.draftConfig.dndEnd = $("dndEndInput").value || "08:00";
+        updateSettingsDirtyUI();
+      };
+    }
+
     if ($("soundPresetPicker")) {
       $("soundPresetPicker").onclick = (e) => {
         const btn = e.target.closest("button");
@@ -10846,6 +11244,11 @@
         state.draftConfig.renderMarkdown = $("renderMarkdownToggle").checked;
         state.draftConfig.customCss = $("customCssInput").value;
         state.draftConfig.doNotDisturb = $("dndToggle").checked;
+        state.draftConfig.dndUntil = Number(state.draftConfig.dndUntil || 0);
+        state.draftConfig.dndScheduleEnabled = Boolean($("dndScheduleToggle")?.checked);
+        state.draftConfig.dndStart = $("dndStartInput")?.value || "22:00";
+        state.draftConfig.dndEnd = $("dndEndInput")?.value || "08:00";
+        state._dndPresetUI = "";
         state.draftConfig.desktopNotifications = $("desktopNotifToggle").checked;
         state.draftConfig.notificationPreview = $("notifPreviewToggle").checked;
         state.draftConfig.flashTaskbar = $("flashTaskbarToggle").checked;
@@ -10969,7 +11372,8 @@
     if (!state.activeConvo) {
       const convos = buildConversations();
       if (convos.length > 0) {
-        state.activeConvo = convos[0].key;
+        const preferred = convos.find((c) => !isConvoArchived(c.key)) || convos[0];
+        state.activeConvo = preferred.key;
       }
     }
 
@@ -10982,6 +11386,7 @@
     renderAuthView();
     renderAll(forceScrollBottom);
     syncTaskbarUnreadBadge();
+    checkPersonalMsgExpiry();
   }
 
   function wireEvents() {
@@ -11070,6 +11475,9 @@
 
       if (!isHistorical) {
         touchRecentConvo(key, true, false);
+        if (!msg.isOutgoing && isConvoArchived(key)) {
+          setConvoArchived(key, false, true);
+        }
       }
 
       if (state.activeConvo !== key && !msg.isOutgoing && (msg.isUnread || !isHistorical)) {
@@ -11077,7 +11485,7 @@
         syncTaskbarUnreadBadge();
       }
 
-      if (!msg.isOutgoing && !isConvoMuted(key) && !isHistorical) {
+      if (!msg.isOutgoing && !isHistorical && shouldNotifyForMessage(msg, key)) {
         const bodyPreview = cleanBody(msg) || (msg.fileName ? `📎 ${msg.fileName}` : "New message");
         const notifSender = (msg.isChatroom && msg.room && !looksLikeRawGroupKey(msg.room))
           ? `${msg.from} · ${msg.room}`
@@ -11342,8 +11750,75 @@
     });
   }
 
+  function getPersonalMsgExpiryKey() {
+    const host = (state.config?.serverHost || state.auth?.host || "").toLowerCase();
+    const user = (state.auth?.username || state.config?.username || "").toLowerCase();
+    return `outpost_phoenix_pm_expiry::${host}::${user}`;
+  }
+
+  function computePersonalMsgExpiryMs(choice) {
+    if (choice === "1h") return Date.now() + 3600 * 1000;
+    if (choice === "4h") return Date.now() + 4 * 3600 * 1000;
+    if (choice === "today") {
+      const end = new Date();
+      end.setHours(23, 59, 59, 999);
+      return end.getTime();
+    }
+    return 0;
+  }
+
+  function loadPersonalMsgExpiry() {
+    const storageKey = getPersonalMsgExpiryKey();
+    if (!storageKey || storageKey === "outpost_phoenix_pm_expiry::::") return null;
+    try {
+      const raw = localStorage.getItem(storageKey);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed.expiresAt !== "number") return null;
+      return parsed;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function savePersonalMsgExpiry(choice) {
+    const storageKey = getPersonalMsgExpiryKey();
+    if (!storageKey || storageKey === "outpost_phoenix_pm_expiry::::") return;
+    try {
+      const expiresAt = computePersonalMsgExpiryMs(choice);
+      if (expiresAt > 0) {
+        localStorage.setItem(storageKey, JSON.stringify({ expiresAt, choice }));
+      } else {
+        localStorage.removeItem(storageKey);
+      }
+    } catch (_) {}
+  }
+
+  let pmExpiryClearing = false;
+
+  async function checkPersonalMsgExpiry() {
+    if (pmExpiryClearing) return;
+    const saved = loadPersonalMsgExpiry();
+    if (!saved || !saved.expiresAt || Date.now() < saved.expiresAt) return;
+    const storageKey = getPersonalMsgExpiryKey();
+    try { localStorage.removeItem(storageKey); } catch (_) {}
+    if (!api()?.SetPersonalMessage) return;
+    pmExpiryClearing = true;
+    try {
+      await api().SetPersonalMessage("");
+    } catch (_) {
+    } finally {
+      pmExpiryClearing = false;
+    }
+  }
+
+  let pmExpiryTimer = null;
+
   async function init() {
     wireUI();
+    if (!pmExpiryTimer) {
+      pmExpiryTimer = setInterval(checkPersonalMsgExpiry, 30000);
+    }
     const rawEmoji = (window.OUTPOST_EMOJIS && Object.keys(window.OUTPOST_EMOJIS).length) ? window.OUTPOST_EMOJIS : EMOJI_CATALOG;
     setTimeout(() => startSupportedEmojiCatalogBuild(rawEmoji), 1500);
     try {

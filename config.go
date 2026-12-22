@@ -40,6 +40,10 @@ type AppConfig struct {
 	DesktopNotifications bool     `json:"desktopNotifications"`
 	NotificationPreview  bool     `json:"notificationPreview"`
 	DoNotDisturb         bool     `json:"doNotDisturb"`
+	DndUntil             int64    `json:"dndUntil,omitempty"`
+	DndScheduleEnabled   bool     `json:"dndScheduleEnabled,omitempty"`
+	DndStart             string   `json:"dndStart,omitempty"`
+	DndEnd               string   `json:"dndEnd,omitempty"`
 	FlashTaskbar         bool     `json:"flashTaskbar"`
 	PeopleOnlineOnly     bool     `json:"peopleOnlineOnly"`
 	SoundEnabled         bool     `json:"soundEnabled"`
@@ -58,8 +62,11 @@ type AppConfig struct {
 	StarredKeys      []string `json:"starredKeys"`
 	PinnedConvos     []string `json:"pinnedConvos"`
 	LeftRooms        []string `json:"leftRooms,omitempty"`
-	MutedConvos      []string `json:"mutedConvos"`
-	RecentConvos     []string `json:"recentConvos"`
+	MutedConvos      []string          `json:"mutedConvos"`
+	ArchivedConvos   []string          `json:"archivedConvos,omitempty"`
+	ConvoNotifyModes map[string]string `json:"convoNotifyModes,omitempty"`
+	ConvoMuteUntil   map[string]int64  `json:"convoMuteUntil,omitempty"`
+	RecentConvos     []string          `json:"recentConvos"`
 	QuickEmojis        []string `json:"quickEmojis"`
 	AutoCheckUpdates   bool     `json:"autoCheckUpdates"`
 	IncludePrereleases bool     `json:"includePrereleases"`
@@ -99,6 +106,10 @@ func defaultConfig() AppConfig {
 		DesktopNotifications: true,
 		NotificationPreview:  true,
 		DoNotDisturb:         false,
+		DndUntil:             0,
+		DndScheduleEnabled:   false,
+		DndStart:             "22:00",
+		DndEnd:               "08:00",
 		FlashTaskbar:         true,
 		PeopleOnlineOnly:     true,
 		SoundEnabled:         true,
@@ -118,6 +129,9 @@ func defaultConfig() AppConfig {
 		PinnedConvos:     []string{},
 		LeftRooms:        []string{},
 		MutedConvos:      []string{},
+		ArchivedConvos:   []string{},
+		ConvoNotifyModes: map[string]string{},
+		ConvoMuteUntil:   map[string]int64{},
 		RecentConvos:     []string{},
 		QuickEmojis:        []string{"❤️", "😂", "👍", "😮", "😢", "🔥", "🙏"},
 		AutoCheckUpdates:   true,
@@ -226,6 +240,24 @@ func normalizeConfig(cfg *AppConfig) {
 	if cfg.MutedConvos == nil {
 		cfg.MutedConvos = []string{}
 	}
+	if cfg.ArchivedConvos == nil {
+		cfg.ArchivedConvos = []string{}
+	}
+	if cfg.ConvoNotifyModes == nil {
+		cfg.ConvoNotifyModes = map[string]string{}
+	}
+	if cfg.ConvoMuteUntil == nil {
+		cfg.ConvoMuteUntil = map[string]int64{}
+	}
+	if cfg.DndUntil < 0 {
+		cfg.DndUntil = 0
+	}
+	if !isValidHHMM(cfg.DndStart) {
+		cfg.DndStart = "22:00"
+	}
+	if !isValidHHMM(cfg.DndEnd) {
+		cfg.DndEnd = "08:00"
+	}
 	if cfg.RecentConvos == nil {
 		cfg.RecentConvos = []string{}
 	}
@@ -314,12 +346,49 @@ func saveConfigFile(cfg AppConfig) error {
 }
 
 type AccountPrefs struct {
-	StarredKeys     []string `json:"starredKeys"`
-	PinnedConvos    []string `json:"pinnedConvos"`
-	LeftRooms       []string `json:"leftRooms,omitempty"`
-	MutedConvos     []string `json:"mutedConvos"`
-	RecentConvos    []string `json:"recentConvos"`
-	PersonalMessage string   `json:"personalMessage"`
+	StarredKeys        []string          `json:"starredKeys"`
+	PinnedConvos       []string          `json:"pinnedConvos"`
+	LeftRooms          []string          `json:"leftRooms,omitempty"`
+	MutedConvos        []string          `json:"mutedConvos"`
+	ArchivedConvos     []string          `json:"archivedConvos,omitempty"`
+	ConvoNotifyModes   map[string]string `json:"convoNotifyModes,omitempty"`
+	ConvoMuteUntil     map[string]int64  `json:"convoMuteUntil,omitempty"`
+	DndUntil           int64             `json:"dndUntil,omitempty"`
+	DndScheduleEnabled bool              `json:"dndScheduleEnabled,omitempty"`
+	DndStart           string            `json:"dndStart,omitempty"`
+	DndEnd             string            `json:"dndEnd,omitempty"`
+	RecentConvos       []string          `json:"recentConvos"`
+	PersonalMessage    string            `json:"personalMessage"`
+}
+
+func isValidHHMM(s string) bool {
+	if len(s) != 5 || s[2] != ':' {
+		return false
+	}
+	for _, i := range []int{0, 1, 3, 4} {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	h := int(s[0]-'0')*10 + int(s[1]-'0')
+	m := int(s[3]-'0')*10 + int(s[4]-'0')
+	return h >= 0 && h <= 23 && m >= 0 && m <= 59
+}
+
+func copyStringMap(in map[string]string) map[string]string {
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+func copyInt64Map(in map[string]int64) map[string]int64 {
+	out := make(map[string]int64, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
 }
 
 func accountPrefsFromConfig(cfg AppConfig) AccountPrefs {
@@ -332,12 +401,19 @@ func accountPrefsFromConfig(cfg AppConfig) AccountPrefs {
 		return out
 	}
 	return AccountPrefs{
-		StarredKeys:     cp(cfg.StarredKeys),
-		PinnedConvos:    cp(cfg.PinnedConvos),
-		LeftRooms:       cp(cfg.LeftRooms),
-		MutedConvos:     cp(cfg.MutedConvos),
-		RecentConvos:    cp(cfg.RecentConvos),
-		PersonalMessage: cfg.PersonalMessage,
+		StarredKeys:        cp(cfg.StarredKeys),
+		PinnedConvos:       cp(cfg.PinnedConvos),
+		LeftRooms:          cp(cfg.LeftRooms),
+		MutedConvos:        cp(cfg.MutedConvos),
+		ArchivedConvos:     cp(cfg.ArchivedConvos),
+		ConvoNotifyModes:   copyStringMap(cfg.ConvoNotifyModes),
+		ConvoMuteUntil:     copyInt64Map(cfg.ConvoMuteUntil),
+		DndUntil:           cfg.DndUntil,
+		DndScheduleEnabled: cfg.DndScheduleEnabled,
+		DndStart:           cfg.DndStart,
+		DndEnd:             cfg.DndEnd,
+		RecentConvos:       cp(cfg.RecentConvos),
+		PersonalMessage:    cfg.PersonalMessage,
 	}
 }
 
@@ -357,6 +433,24 @@ func applyAccountPrefsToConfig(cfg *AppConfig, p AccountPrefs) {
 	cfg.PinnedConvos = cp(p.PinnedConvos)
 	cfg.LeftRooms = cp(p.LeftRooms)
 	cfg.MutedConvos = cp(p.MutedConvos)
+	cfg.ArchivedConvos = cp(p.ArchivedConvos)
+	cfg.ConvoNotifyModes = copyStringMap(p.ConvoNotifyModes)
+	cfg.ConvoMuteUntil = copyInt64Map(p.ConvoMuteUntil)
+	cfg.DndUntil = p.DndUntil
+	if cfg.DndUntil < 0 {
+		cfg.DndUntil = 0
+	}
+	cfg.DndScheduleEnabled = p.DndScheduleEnabled
+	if isValidHHMM(p.DndStart) {
+		cfg.DndStart = p.DndStart
+	} else {
+		cfg.DndStart = "22:00"
+	}
+	if isValidHHMM(p.DndEnd) {
+		cfg.DndEnd = p.DndEnd
+	} else {
+		cfg.DndEnd = "08:00"
+	}
 	cfg.RecentConvos = cp(p.RecentConvos)
 	cfg.PersonalMessage = p.PersonalMessage
 }
