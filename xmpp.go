@@ -1135,9 +1135,16 @@ type rawIQ struct {
 	Bind                *rawBind   `xml:"bind"`
 	Query               *rawQuery  `xml:"query"`
 	SI                  *rawSI     `xml:"si"`
-	VCard               *rawVCard  `xml:"vCard"`
-	Ping                *struct{}  `xml:"ping"`
-	InnerXML            string     `xml:",innerxml"`
+	VCard               *rawVCard   `xml:"vCard"`
+	Ping                *struct{}   `xml:"ping"`
+	Error               *rawIQError `xml:"error"`
+	InnerXML            string      `xml:",innerxml"`
+}
+
+type rawIQError struct {
+	Type string `xml:"type,attr"`
+	Code string `xml:"code,attr"`
+	Text string `xml:"text"`
 }
 
 type rawVCard struct {
@@ -4622,4 +4629,289 @@ func (c *XMPPClient) Close() {
 		_ = c.conn.Close()
 	}
 	c.writeMu.Unlock()
+}
+
+type ServerSearchRequest struct {
+	Query   string `json:"query"`
+	From    string `json:"from"`
+	Convo   string `json:"convo"`
+	HasFile bool   `json:"hasFile"`
+	HasLink bool   `json:"hasLink"`
+	Before  string `json:"before"`
+	After   string `json:"after"`
+	Limit   int    `json:"limit"`
+}
+
+type ServerSearchItem struct {
+	MessageID string `json:"messageId"`
+	DateTime  string `json:"dateTime"`
+	Date      string `json:"date"`
+	Time      string `json:"time"`
+	From      string `json:"from"`
+	To        string `json:"to"`
+	Room      string `json:"room"`
+	Body      string `json:"body"`
+	IsFile    bool   `json:"isFile"`
+	FileName  string `json:"fileName"`
+}
+
+type LinkPreview struct {
+	URL         string `json:"url"`
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	Image       string `json:"image"`
+	Site        string `json:"site"`
+}
+
+type ActiveSession struct {
+	ID          string `json:"id"`
+	Resource    string `json:"resource"`
+	Remote      string `json:"remote"`
+	ConnectedAt string `json:"connectedAt"`
+	Current     bool   `json:"current"`
+}
+
+func iqErrorMessage(iq rawIQ, fallback string) error {
+	if iq.Error != nil {
+		if t := strings.TrimSpace(iq.Error.Text); t != "" {
+			return errors.New(t)
+		}
+		if iq.Error.Code != "" {
+			return fmt.Errorf("%s (code %s)", fallback, iq.Error.Code)
+		}
+		if iq.Error.Type != "" {
+			return fmt.Errorf("%s (%s)", fallback, iq.Error.Type)
+		}
+	}
+	return errors.New(fallback)
+}
+
+func splitServerSearchDT(dt string) (string, string) {
+	s := strings.TrimSpace(dt)
+	if s == "" {
+		return "", ""
+	}
+	for _, layout := range []string{
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02 15:04:05",
+		"2006-01-02T15:04:05",
+	} {
+		if t, err := time.Parse(layout, s); err == nil {
+			local := t.In(time.Local)
+			return local.Format("2006-01-02"), local.Format("15:04:05")
+		}
+	}
+	if idx := strings.IndexAny(s, " T"); idx > 0 {
+		return s[:idx], strings.TrimSpace(s[idx+1:])
+	}
+	return s, ""
+}
+
+func (c *XMPPClient) SearchMessages(req ServerSearchRequest) ([]ServerSearchItem, error) {
+	id := "srch_" + generateHexID(4)
+	var attrs strings.Builder
+	if q := strings.TrimSpace(req.Query); q != "" {
+		attrs.WriteString(fmt.Sprintf(` q='%s'`, xmlEscape(q)))
+	}
+	if from := strings.TrimSpace(req.From); from != "" {
+		attrs.WriteString(fmt.Sprintf(` from='%s'`, xmlEscape(from)))
+	}
+	if convo := strings.TrimSpace(req.Convo); convo != "" {
+		attrs.WriteString(fmt.Sprintf(` convo='%s'`, xmlEscape(convo)))
+	}
+	if req.HasFile {
+		attrs.WriteString(` has_file='1'`)
+	}
+	if req.HasLink {
+		attrs.WriteString(` has_link='1'`)
+	}
+	if before := strings.TrimSpace(req.Before); before != "" {
+		attrs.WriteString(fmt.Sprintf(` before='%s'`, xmlEscape(before)))
+	}
+	if after := strings.TrimSpace(req.After); after != "" {
+		attrs.WriteString(fmt.Sprintf(` after='%s'`, xmlEscape(after)))
+	}
+	if req.Limit > 0 {
+		attrs.WriteString(fmt.Sprintf(` limit='%d'`, req.Limit))
+	}
+	stanza := fmt.Sprintf(`<iq type='get' id='%s'><query xmlns='outpost:search'%s/></iq>`, xmlEscape(id), attrs.String())
+	resp, err := c.sendIQAndWait(id, stanza, 6*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	if resp.Type == "error" {
+		return nil, iqErrorMessage(resp, "server search failed")
+	}
+	var parsed struct {
+		Query struct {
+			Items []struct {
+				MID      string `xml:"mid,attr"`
+				DT       string `xml:"dt,attr"`
+				From     string `xml:"from,attr"`
+				To       string `xml:"to,attr"`
+				Room     string `xml:"room,attr"`
+				Body     string `xml:"body,attr"`
+				IsFile   string `xml:"is_file,attr"`
+				FileName string `xml:"file_name,attr"`
+			} `xml:"item"`
+		} `xml:"query"`
+	}
+	if err := xml.Unmarshal([]byte("<iq>"+resp.InnerXML+"</iq>"), &parsed); err != nil {
+		return nil, fmt.Errorf("parse search response: %w", err)
+	}
+	out := make([]ServerSearchItem, 0, len(parsed.Query.Items))
+	for _, it := range parsed.Query.Items {
+		dateStr, timeStr := splitServerSearchDT(it.DT)
+		out = append(out, ServerSearchItem{
+			MessageID: it.MID,
+			DateTime:  it.DT,
+			Date:      dateStr,
+			Time:      timeStr,
+			From:      it.From,
+			To:        it.To,
+			Room:      it.Room,
+			Body:      it.Body,
+			IsFile:    it.IsFile == "1" || strings.EqualFold(it.IsFile, "true"),
+			FileName:  it.FileName,
+		})
+	}
+	return out, nil
+}
+
+func (c *XMPPClient) UnfurlURL(rawURL string) (LinkPreview, error) {
+	u := strings.TrimSpace(rawURL)
+	if u == "" {
+		return LinkPreview{}, errors.New("empty URL")
+	}
+	id := "unfurl_" + generateHexID(4)
+	stanza := fmt.Sprintf(`<iq type='get' id='%s'><query xmlns='outpost:unfurl' url='%s'/></iq>`, xmlEscape(id), xmlEscape(u))
+	resp, err := c.sendIQAndWait(id, stanza, 6*time.Second)
+	if err != nil {
+		return LinkPreview{}, err
+	}
+	if resp.Type == "error" {
+		return LinkPreview{}, iqErrorMessage(resp, "link preview failed")
+	}
+	var parsed struct {
+		Query struct {
+			URL         string `xml:"url,attr"`
+			Title       string `xml:"title,attr"`
+			Description string `xml:"description,attr"`
+			Image       string `xml:"image,attr"`
+			Site        string `xml:"site,attr"`
+		} `xml:"query"`
+	}
+	if err := xml.Unmarshal([]byte("<iq>"+resp.InnerXML+"</iq>"), &parsed); err != nil {
+		return LinkPreview{}, fmt.Errorf("parse unfurl response: %w", err)
+	}
+	preview := LinkPreview{
+		URL:         parsed.Query.URL,
+		Title:       parsed.Query.Title,
+		Description: parsed.Query.Description,
+		Image:       parsed.Query.Image,
+		Site:        parsed.Query.Site,
+	}
+	if preview.URL == "" {
+		preview.URL = u
+	}
+	return preview, nil
+}
+
+func (c *XMPPClient) ChangePassword(currentPassword, newPassword string) error {
+	if currentPassword == "" || newPassword == "" {
+		return errors.New("current and new passwords are required")
+	}
+	id := "pwd_" + generateHexID(4)
+	stanza := fmt.Sprintf(
+		`<iq type='set' id='%s'><query xmlns='outpost:password' current='%s' next='%s'/></iq>`,
+		xmlEscape(id), xmlEscape(currentPassword), xmlEscape(newPassword),
+	)
+	resp, err := c.sendIQAndWait(id, stanza, 6*time.Second)
+	if err != nil {
+		return err
+	}
+	if resp.Type == "error" {
+		return iqErrorMessage(resp, "password change failed")
+	}
+	var parsed struct {
+		Query struct {
+			OK string `xml:"ok,attr"`
+		} `xml:"query"`
+	}
+	if err := xml.Unmarshal([]byte("<iq>"+resp.InnerXML+"</iq>"), &parsed); err != nil {
+		return fmt.Errorf("parse password response: %w", err)
+	}
+	if parsed.Query.OK != "1" && !strings.EqualFold(parsed.Query.OK, "true") {
+		return errors.New("server did not confirm password change")
+	}
+	return nil
+}
+
+func (c *XMPPClient) ListSessions() ([]ActiveSession, error) {
+	id := "sess_" + generateHexID(4)
+	stanza := fmt.Sprintf(`<iq type='get' id='%s'><query xmlns='outpost:sessions'/></iq>`, xmlEscape(id))
+	resp, err := c.sendIQAndWait(id, stanza, 6*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	if resp.Type == "error" {
+		return nil, iqErrorMessage(resp, "failed to list sessions")
+	}
+	var parsed struct {
+		Query struct {
+			Sessions []struct {
+				ID          string `xml:"id,attr"`
+				Resource    string `xml:"resource,attr"`
+				Remote      string `xml:"remote,attr"`
+				ConnectedAt string `xml:"connected_at,attr"`
+				Current     string `xml:"current,attr"`
+			} `xml:"session"`
+		} `xml:"query"`
+	}
+	if err := xml.Unmarshal([]byte("<iq>"+resp.InnerXML+"</iq>"), &parsed); err != nil {
+		return nil, fmt.Errorf("parse sessions response: %w", err)
+	}
+	out := make([]ActiveSession, 0, len(parsed.Query.Sessions))
+	for _, s := range parsed.Query.Sessions {
+		out = append(out, ActiveSession{
+			ID:          s.ID,
+			Resource:    s.Resource,
+			Remote:      s.Remote,
+			ConnectedAt: s.ConnectedAt,
+			Current:     s.Current == "1" || strings.EqualFold(s.Current, "true"),
+		})
+	}
+	return out, nil
+}
+
+func (c *XMPPClient) RevokeSession(sessionID string) error {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return errors.New("missing session ID")
+	}
+	id := "srev_" + generateHexID(4)
+	stanza := fmt.Sprintf(
+		`<iq type='set' id='%s'><query xmlns='outpost:sessions' action='revoke' session_id='%s'/></iq>`,
+		xmlEscape(id), xmlEscape(sid),
+	)
+	resp, err := c.sendIQAndWait(id, stanza, 6*time.Second)
+	if err != nil {
+		return err
+	}
+	if resp.Type == "error" {
+		return iqErrorMessage(resp, "failed to revoke session")
+	}
+	var parsed struct {
+		Query struct {
+			Revoked string `xml:"revoked,attr"`
+		} `xml:"query"`
+	}
+	if err := xml.Unmarshal([]byte("<iq>"+resp.InnerXML+"</iq>"), &parsed); err != nil {
+		return fmt.Errorf("parse revoke session response: %w", err)
+	}
+	if parsed.Query.Revoked != "1" && !strings.EqualFold(parsed.Query.Revoked, "true") {
+		return errors.New("server did not confirm session revocation")
+	}
+	return nil
 }

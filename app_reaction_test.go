@@ -31,6 +31,8 @@ func TestHandleXMPPReactionRoomSelfEchoDedup(t *testing.T) {
 		}},
 	}
 
+	// Adding a second distinct emoji from Alice appends under "Alice" (not "room1")
+	// under multi-reaction semantics.
 	a.handleXMPPReaction(XMPPReactionEvent{
 		FromJID:   "room1@conference.a/Alice",
 		ChatKey:   "room1@conference.a",
@@ -39,10 +41,20 @@ func TestHandleXMPPReactionRoomSelfEchoDedup(t *testing.T) {
 		IsRoom:    true,
 	})
 
-	if got := a.messages[0].ReactedUsers; strings.Count(got, ";") != 0 {
-		t.Fatalf("expected one reactedUsers entry, got %q", got)
-	} else if !strings.HasPrefix(got, "Alice||❤️||") {
-		t.Fatalf("expected Alice||❤️||..., got %q", got)
+	if got := a.messages[0].ReactedUsers; strings.Count(got, ";") != 1 || !strings.Contains(got, "Alice||👍||") || !strings.Contains(got, "Alice||❤️||") {
+		t.Fatalf("expected Alice to have both 👍 and ❤️ without room-name duplication, got %q", got)
+	}
+
+	// Toggling Alice's 👍 removes only Alice||👍||..., leaving Alice||❤️||....
+	a.handleXMPPReaction(XMPPReactionEvent{
+		FromJID:   "room1@conference.a/Alice",
+		ChatKey:   "room1@conference.a",
+		MessageID: "m1",
+		Emoji:     "👍",
+		IsRoom:    true,
+	})
+	if got := a.messages[0].ReactedUsers; strings.Count(got, ";") != 0 || !strings.HasPrefix(got, "Alice||❤️||") {
+		t.Fatalf("expected only Alice||❤️||... after toggling 👍 off, got %q", got)
 	}
 
 	// A different room member's reaction still appends exactly once.
