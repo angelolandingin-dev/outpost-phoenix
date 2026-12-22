@@ -348,6 +348,15 @@
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
       </button>
     </div>
+    <div class="personal-msg-expiry">
+      <label for="personalMsgClearSelect">Clear after</label>
+      <select id="personalMsgClearSelect" aria-label="Clear personal message after">
+        <option value="never">Don't clear</option>
+        <option value="1h">1 hour</option>
+        <option value="4h">4 hours</option>
+        <option value="today">Today</option>
+      </select>
+    </div>
     <div class="popover-sep"></div>
     <button data-status-val="Online"><span class="st-dot online"></span>Online</button>
     <button data-status-val="Idle"><span class="st-dot away"></span>Idle</button>
@@ -825,6 +834,40 @@
                   <div class="setting-desc">Silence all desktop alerts, sounds, and taskbar flashes</div>
                 </div>
                 <label class="switch"><input type="checkbox" id="dndToggle" /><span class="slider"></span></label>
+              </div>
+
+              <div class="setting-row setting-row-stack">
+                <div>
+                  <div class="setting-title">Timed Do Not Disturb</div>
+                  <div class="setting-desc" id="dndTimedDesc">Pause notifications temporarily</div>
+                </div>
+                <div class="option-grid option-grid-4 dnd-pill-grid" id="dndTimedPicker">
+                  <button type="button" data-dnd-preset="off">Off</button>
+                  <button type="button" data-dnd-preset="1h">1h</button>
+                  <button type="button" data-dnd-preset="4h">4h</button>
+                  <button type="button" data-dnd-preset="9am">Until 9 AM</button>
+                </div>
+              </div>
+
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Quiet hours</div>
+                  <div class="setting-desc">Automatically silence alerts during a daily schedule</div>
+                </div>
+                <label class="switch"><input type="checkbox" id="dndScheduleToggle" /><span class="slider"></span></label>
+              </div>
+
+              <div class="setting-row dnd-schedule-times hidden" id="dndScheduleTimesRow">
+                <div class="dnd-time-fields">
+                  <label class="dnd-time-field">
+                    <span>From</span>
+                    <input type="time" id="dndStartInput" class="time-input" value="22:00" />
+                  </label>
+                  <label class="dnd-time-field">
+                    <span>To</span>
+                    <input type="time" id="dndEndInput" class="time-input" value="08:00" />
+                  </label>
+                </div>
               </div>
 
               <div class="setting-row">
