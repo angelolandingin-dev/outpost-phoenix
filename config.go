@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -275,15 +276,25 @@ func loadConfig() AppConfig {
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return defaultConfig()
 	}
+	needsReencrypt := false
 	if cfg.SavedPassword != "" {
-		plain, err := unprotectSecret(cfg.SavedPassword)
+		rawStored := cfg.SavedPassword
+		plain, err := unprotectSecret(rawStored)
 		if err != nil {
 			cfg.SavedPassword = ""
 		} else {
 			cfg.SavedPassword = plain
+			if !strings.HasPrefix(rawStored, dpapiPrefix) {
+				needsReencrypt = true
+			}
 		}
 	}
 	normalizeConfig(&cfg)
+	if needsReencrypt && cfg.SavedPassword != "" {
+		if encrypted, err := protectSecret(cfg.SavedPassword); err == nil && strings.HasPrefix(encrypted, dpapiPrefix) {
+			_ = saveConfigFile(cfg)
+		}
+	}
 	return cfg
 }
 
