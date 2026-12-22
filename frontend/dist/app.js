@@ -143,6 +143,10 @@
       soundEnabled: true,
       soundPreset: "chime",
       soundVolume: 75,
+      buzzSound: "thunder",
+      buzzAnimEnabled: true,
+      buzzAnimStyle: "thunder",
+      buzzBringToFront: true,
       showInlineImages: true,
       renderMarkdown: true,
       enterToSend: true,
@@ -7967,10 +7971,10 @@
     $("flashTaskbarToggle").checked = cfg.flashTaskbar !== false;
     $("closeToTrayToggle").checked = cfg.closeToTray !== false;
     $("autoStartToggle").checked = Boolean(cfg.autoStart);
-    $("inlineImagesToggle").checked = Boolean(cfg.showInlineImages);
+    $("inlineImagesToggle").checked = cfg.showInlineImages !== false;
     $("alwaysOnTopToggle").checked = Boolean(cfg.alwaysOnTop);
-    $("soundSettingToggle").checked = Boolean(cfg.soundEnabled);
-    $("autoUpdateToggle").checked = Boolean(cfg.autoCheckUpdates);
+    $("soundSettingToggle").checked = cfg.soundEnabled !== false;
+    $("autoUpdateToggle").checked = cfg.autoCheckUpdates !== false;
     if ($("prereleaseToggle")) $("prereleaseToggle").checked = Boolean(cfg.includePrereleases);
 
     // Any draft change that reaches the UI must refresh the save bar, including
