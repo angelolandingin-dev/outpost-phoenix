@@ -513,6 +513,7 @@ func (a *App) prepareForUpdateExit() {
 	if client != nil {
 		client.Close()
 	}
+	flushOMLogQueue()
 	closeSQLitePool()
 	ReleaseSingleInstance()
 }
@@ -530,6 +531,7 @@ func (a *App) shutdown(ctx context.Context) {
 	if client != nil {
 		client.Close()
 	}
+	flushOMLogQueue()
 	closeSQLitePool()
 	if a.stopCh != nil {
 		select {
@@ -1043,6 +1045,8 @@ func (a *App) Logout() BootstrapData {
 	if client != nil {
 		client.Close()
 	}
+	a.clearAllowedLocalPaths()
+	flushOMLogQueue()
 	closeSQLitePool()
 	_ = saveConfigFile(cfgCopy)
 
@@ -1336,14 +1340,28 @@ func (a *App) handleXMPPRoster(items []Contact) {
 	a.meta.Contacts = merged
 	a.profilesSynced = true
 	// Re-resolve any DM messages that arrived before roster (e.g. numeric "58" -> real display name)
+	// or whose contact display name changed on roster refresh.
 	reResolvedMsgs := false
 	for i := range a.messages {
 		m := &a.messages[i]
-		if !m.IsChatroom && (parseNumericPeerID(m.PeerName) > 0 || parseNumericPeerID(m.From) > 0 || parseNumericPeerID(m.To) > 0) {
+		if m.IsChatroom {
+			continue
+		}
+		needsResolve := parseNumericPeerID(m.PeerName) > 0 || parseNumericPeerID(m.From) > 0 || parseNumericPeerID(m.To) > 0
+		if !needsResolve && m.UserID > 0 {
+			if c, ok := a.meta.UsersByServerID[m.UserID]; ok && c.DisplayName != "" {
+				if m.PeerName != c.DisplayName || m.ConvoKey != dmConvoKey(c.ServerUserID, c.DisplayName) {
+					needsResolve = true
+				}
+			}
+		}
+		if needsResolve {
 			oldKey := m.ConvoKey
 			oldPeer := m.PeerName
+			oldFrom := m.From
+			oldTo := m.To
 			resolveMessageIdentity(m, a.meta, a.status.SelfName)
-			if m.ConvoKey != oldKey || m.PeerName != oldPeer {
+			if m.ConvoKey != oldKey || m.PeerName != oldPeer || m.From != oldFrom || m.To != oldTo {
 				reResolvedMsgs = true
 			}
 		}
@@ -2018,11 +2036,8 @@ func (a *App) handleXMPPPinMessage(ev XMPPPinEvent) {
 	fromUID, _ := strconv.ParseInt(jidLocalPart(fromBare), 10, 64)
 	pinVal := strings.TrimSpace(ev.PinMessage)
 
-	profDir := a.profileDir
-	if ev.SyncDate != "" && !ev.IsRoom {
-		go upsertOMDBSetting(profDir, "PinMessageSyncDate", ev.SyncDate)
-	}
 	a.mu.Lock()
+	profDir := a.profileDir
 	changed := false
 	var contactsCopy []Contact
 	var roomsCopy []Chatroom
@@ -2065,6 +2080,9 @@ func (a *App) handleXMPPPinMessage(ev XMPPPinEvent) {
 		}
 	}
 	a.mu.Unlock()
+	if ev.SyncDate != "" && !ev.IsRoom {
+		go upsertOMDBSetting(profDir, "PinMessageSyncDate", ev.SyncDate)
+	}
 	if ev.IsRoom {
 		if len(roomPinKeys) == 0 {
 			go updateOMDBPinMessage(profDir, 0, fromBare, pinVal)
@@ -2343,14 +2361,20 @@ func (a *App) requestReadStateSync(client *XMPPClient) {
 	if selfUID == 0 {
 		selfUID = myUID
 	}
-	if a.meta != nil {
-		for _, m := range msgs {
-			if m.IsChatroom || !strings.HasPrefix(m.ConvoKey, "dm:") {
+	for _, m := range msgs {
+		if m.IsChatroom || !strings.HasPrefix(m.ConvoKey, "dm:") {
+			continue
+		}
+		if _, done := peerUIDByConvo[m.ConvoKey]; done {
+			continue
+		}
+		if strings.HasPrefix(m.ConvoKey, "dm:uid:") {
+			if uid, err := strconv.ParseInt(strings.TrimSpace(strings.TrimPrefix(m.ConvoKey, "dm:uid:")), 10, 64); err == nil && uid > 0 {
+				peerUIDByConvo[m.ConvoKey] = uid
 				continue
 			}
-			if _, done := peerUIDByConvo[m.ConvoKey]; done {
-				continue
-			}
+		}
+		if a.meta != nil {
 			peerName := strings.TrimSpace(strings.TrimPrefix(m.ConvoKey, "dm:"))
 			if c, ok := a.meta.UsersByName[strings.ToLower(peerName)]; ok {
 				peerUIDByConvo[m.ConvoKey] = c.ServerUserID
@@ -2687,7 +2711,7 @@ func (a *App) handleXMPPRoomInvite(ev XMPPRoomInviteEvent) {
 		if removedLeft {
 			a.config.LeftRooms = kept
 			cfgCopy := a.config
-			go func(c AppConfig) { _ = saveConfigFile(c) }(cfgCopy)
+			go func(c AppConfig, p string) { _ = saveConfigWithProfile(c, p) }(cfgCopy, profDir)
 		}
 	}
 	if a.meta == nil {
@@ -3451,7 +3475,7 @@ func (a *App) LeaveGroupChat(roomKey string) (SendResult, error) {
 	}
 	cfgCopy := a.config
 	a.mu.Unlock()
-	_ = saveConfigFile(cfgCopy)
+	_ = saveConfigWithProfile(cfgCopy, profDir)
 	if leftRoom != nil {
 		go deleteOMDBChatRoom(profDir, leftRoom.ChatroomID, rk)
 		if leftRoom.PhotoKey != "" {
@@ -3548,7 +3572,7 @@ func (a *App) DeleteGroupChat(roomKey string) (SendResult, error) {
 			deleteRoomPhotoFiles(profileDir, deletedRoom.PhotoKey)
 		}
 	}
-	_ = saveConfigFile(cfgCopy)
+	_ = saveConfigWithProfile(cfgCopy, profileDir)
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "om:directory", map[string]any{
 			"contacts":  contactsCopy,
@@ -4109,6 +4133,19 @@ func (a *App) resolveTargetJID(targetName, targetKey string, isRoom bool) string
 		return ""
 	}
 
+	if strings.HasPrefix(strings.ToLower(k), "dm:uid:") {
+		if uid, err := strconv.ParseInt(strings.TrimSpace(k[len("dm:uid:"):]), 10, 64); err == nil && uid > 0 {
+			if a.meta != nil {
+				if c, ok := a.meta.UsersByServerID[uid]; ok {
+					if uk := bareJID(strings.TrimSpace(c.UserKey)); uk != "" && strings.Contains(uk, "@") {
+						return uk
+					}
+				}
+			}
+			return fmt.Sprintf("%d@%s", uid, domain)
+		}
+	}
+
 	k = strings.TrimPrefix(k, "dm:")
 	if a.meta != nil {
 		if targetName != "" {
@@ -4245,6 +4282,7 @@ type omLogUpsertJob struct {
 var (
 	omLogQueueOnce sync.Once
 	omLogQueueCh   chan omLogUpsertJob
+	omLogQueueWG   sync.WaitGroup
 )
 
 func enqueueOMLogUpsert(profileDir, username string, msg Message) {
@@ -4253,14 +4291,23 @@ func enqueueOMLogUpsert(profileDir, username string, msg Message) {
 		go func() {
 			for job := range omLogQueueCh {
 				upsertOMLogMessage(job.profileDir, job.username, job.msg)
+				omLogQueueWG.Done()
 			}
 		}()
 	})
+	omLogQueueWG.Add(1)
 	select {
 	case omLogQueueCh <- omLogUpsertJob{profileDir: profileDir, username: username, msg: msg}:
 	default:
-		go upsertOMLogMessage(profileDir, username, msg)
+		go func() {
+			defer omLogQueueWG.Done()
+			upsertOMLogMessage(profileDir, username, msg)
+		}()
 	}
+}
+
+func flushOMLogQueue() {
+	omLogQueueWG.Wait()
 }
 
 const maxBacklogSyncPages = 20
@@ -4505,7 +4552,7 @@ func (a *App) ToggleStar(table string, logID int64) ([]string, error) {
 		cfg.StarredKeys = pruned
 		keysCopy = append([]string{}, pruned...)
 	}
-	if err := saveConfigFile(cfg); err != nil {
+	if err := saveConfigWithProfile(cfg, profDir); err != nil {
 		return keysCopy, err
 	}
 	if hasMsg && strings.TrimSpace(msgCopy.MessageID) != "" {
@@ -5046,7 +5093,7 @@ func (a *App) SetPersonalMessage(message string) (SendResult, error) {
 	if myUID > 0 {
 		go updateOMDBUserPersonalMessage(profDir, myUID, msg)
 	}
-	_ = saveConfigFile(cfgCopy)
+	_ = saveConfigWithProfile(cfgCopy, profDir)
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "om:status", statusCopy)
 		if len(contactsCopy) > 0 {
@@ -5098,22 +5145,26 @@ func (a *App) recordOutgoingWithState(toJID, targetName, body, msgID, replyToID 
 		msg.GroupChatKey = toJID
 		msg.IsGroupchat = true
 		msg.ConvoKey = "room:" + toJID
-	} else {
-		msg.ConvoKey = "dm:" + strings.ToLower(strings.TrimSpace(targetName))
 	}
 
 	a.mu.Lock()
 	if !isRoom {
-		if a.meta != nil {
+		var targetUID int64
+		if id, err := strconv.ParseInt(jidLocalPart(bareJID(toJID)), 10, 64); err == nil && id > 0 {
+			targetUID = id
+			if a.meta != nil {
+				if c, ok := a.meta.UsersByServerID[id]; ok && c.ServerUserID > 0 {
+					targetUID = c.ServerUserID
+				}
+			}
+		}
+		if targetUID == 0 && a.meta != nil {
 			if c, ok := a.meta.UsersByName[strings.ToLower(strings.TrimSpace(targetName))]; ok && c.ServerUserID > 0 {
-				msg.UserID = c.ServerUserID
+				targetUID = c.ServerUserID
 			}
 		}
-		if msg.UserID == 0 {
-			if id, err := strconv.ParseInt(jidLocalPart(bareJID(toJID)), 10, 64); err == nil && id > 0 {
-				msg.UserID = id
-			}
-		}
+		msg.UserID = targetUID
+		msg.ConvoKey = dmConvoKey(targetUID, targetName)
 	}
 	var emitMsg Message
 	if existingIdx := findMatchingMessageLocked(a.messages, msg); existingIdx >= 0 {
@@ -5226,8 +5277,6 @@ func (a *App) recordOutgoingFile(toJID, targetName, filePath string, size int64,
 		msg.Room = targetName
 		msg.GroupChatKey = toJID
 		msg.ConvoKey = "room:" + toJID
-	} else {
-		msg.ConvoKey = "dm:" + strings.ToLower(strings.TrimSpace(targetName))
 	}
 
 	a.mu.Lock()
@@ -5237,12 +5286,23 @@ func (a *App) recordOutgoingFile(toJID, targetName, filePath string, size int64,
 				msg.UserID = c.ServerUserID
 			}
 		}
-	} else if a.meta != nil {
-		if c, ok := a.meta.UsersByName[strings.ToLower(strings.TrimSpace(targetName))]; ok && c.ServerUserID > 0 {
-			msg.UserID = c.ServerUserID
-		} else if id, err := strconv.ParseInt(jidLocalPart(bareJID(toJID)), 10, 64); err == nil && id > 0 {
-			msg.UserID = id
+	} else {
+		var targetUID int64
+		if id, err := strconv.ParseInt(jidLocalPart(bareJID(toJID)), 10, 64); err == nil && id > 0 {
+			targetUID = id
+			if a.meta != nil {
+				if c, ok := a.meta.UsersByServerID[id]; ok && c.ServerUserID > 0 {
+					targetUID = c.ServerUserID
+				}
+			}
 		}
+		if targetUID == 0 && a.meta != nil {
+			if c, ok := a.meta.UsersByName[strings.ToLower(strings.TrimSpace(targetName))]; ok && c.ServerUserID > 0 {
+				targetUID = c.ServerUserID
+			}
+		}
+		msg.UserID = targetUID
+		msg.ConvoKey = dmConvoKey(targetUID, targetName)
 	}
 	var emitMsg Message
 	if existingIdx := findMatchingMessageLocked(a.messages, msg); existingIdx >= 0 {

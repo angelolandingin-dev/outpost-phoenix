@@ -544,7 +544,8 @@ func upsertOMDBSetting(profileDir, typ, val string) {
 }
 
 func updateOMDBChatRoomMeta(profileDir, roomKey string, notification bool, dt string, remote bool, rsid int64) {
-	if strings.TrimSpace(profileDir) == "" || strings.TrimSpace(roomKey) == "" {
+	key := strings.ToLower(bareJID(strings.TrimSpace(roomKey)))
+	if strings.TrimSpace(profileDir) == "" || key == "" {
 		return
 	}
 	n := "0"
@@ -555,9 +556,8 @@ func updateOMDBChatRoomMeta(profileDir, roomKey string, notification bool, dt st
 	if remote {
 		r = "1"
 	}
-	key := strings.TrimSpace(roomKey)
 	_ = withOMDB(profileDir, func(db *sql.DB) error {
-		_, _ = db.Exec(`UPDATE om_chatroom SET chatroom_notification = ?, updated_date = COALESCE(NULLIF(?, ''), updated_date), is_remote_server = ?, remote_server_id = ? WHERE chatroom_key = ? OR chatroom_new_key = ?`, n, strings.TrimSpace(dt), r, strconv.FormatInt(rsid, 10), key, key)
+		_, _ = db.Exec(`UPDATE om_chatroom SET chatroom_notification = ?, updated_date = COALESCE(NULLIF(?, ''), updated_date), is_remote_server = ?, remote_server_id = ? WHERE chatroom_key = (? COLLATE NOCASE) OR chatroom_new_key = (? COLLATE NOCASE)`, n, strings.TrimSpace(dt), r, strconv.FormatInt(rsid, 10), key, key)
 		return nil
 	})
 }
@@ -572,7 +572,7 @@ func deleteOMDBChatRoom(profileDir string, chatroomID int64, key string) {
 			_, _ = db.Exec(`DELETE FROM om_chatroom WHERE chatroom_id = ?`, chatroomID)
 			return nil
 		}
-		k := strings.TrimSpace(key)
+		k := strings.ToLower(bareJID(strings.TrimSpace(key)))
 		if k != "" {
 			_, _ = db.Exec(`DELETE FROM om_chatroom_user WHERE chatroom_id IN (SELECT chatroom_id FROM om_chatroom WHERE chatroom_key = (? COLLATE NOCASE) OR chatroom_new_key = (? COLLATE NOCASE))`, k, k)
 			_, _ = db.Exec(`DELETE FROM om_chatroom WHERE chatroom_key = (? COLLATE NOCASE) OR chatroom_new_key = (? COLLATE NOCASE)`, k, k)
@@ -590,7 +590,7 @@ func deleteOMDBChatRoomMember(profileDir string, chatroomID int64, key string, s
 			_, _ = db.Exec(`DELETE FROM om_chatroom_user WHERE server_user_id = ? AND chatroom_id = ?`, serverUserID, chatroomID)
 			return nil
 		}
-		k := strings.TrimSpace(key)
+		k := strings.ToLower(bareJID(strings.TrimSpace(key)))
 		if k != "" {
 			_, _ = db.Exec(`DELETE FROM om_chatroom_user WHERE server_user_id = ? AND chatroom_id IN (SELECT chatroom_id FROM om_chatroom WHERE chatroom_key = (? COLLATE NOCASE) OR chatroom_new_key = (? COLLATE NOCASE))`, serverUserID, k, k)
 		}
@@ -599,12 +599,12 @@ func deleteOMDBChatRoomMember(profileDir string, chatroomID int64, key string, s
 }
 
 func updateOMDBChatRoomPhotoKey(profileDir, roomKey, photoKey string) {
-	if strings.TrimSpace(profileDir) == "" || strings.TrimSpace(roomKey) == "" {
+	key := strings.ToLower(bareJID(strings.TrimSpace(roomKey)))
+	if strings.TrimSpace(profileDir) == "" || key == "" {
 		return
 	}
-	key := strings.TrimSpace(roomKey)
 	_ = withOMDB(profileDir, func(db *sql.DB) error {
-		_, _ = db.Exec(`UPDATE om_chatroom SET photo_key = ? WHERE chatroom_key = ? OR chatroom_new_key = ?`, strings.TrimSpace(photoKey), key, key)
+		_, _ = db.Exec(`UPDATE om_chatroom SET photo_key = ? WHERE chatroom_key = (? COLLATE NOCASE) OR chatroom_new_key = (? COLLATE NOCASE)`, strings.TrimSpace(photoKey), key, key)
 		return nil
 	})
 }
@@ -652,16 +652,16 @@ func replaceOMDBChatRoomMembers(profileDir, roomKey string, members []ChatroomMe
 // the official client created. Existing rows are reactivated and only get
 // name/photo filled when empty. Returns the chatroom_id (0 on failure).
 func insertOMDBChatRoom(profileDir string, room Chatroom) int64 {
-	key := strings.TrimSpace(room.Key)
+	key := strings.ToLower(bareJID(strings.TrimSpace(room.Key)))
 	if key == "" {
-		key = strings.TrimSpace(room.NewKey)
+		key = strings.ToLower(bareJID(strings.TrimSpace(room.NewKey)))
 	}
 	if strings.TrimSpace(profileDir) == "" || key == "" {
 		return 0
 	}
 	var resultID int64
 	_ = withOMDB(profileDir, func(db *sql.DB) error {
-		newKey := strings.TrimSpace(room.NewKey)
+		newKey := strings.ToLower(bareJID(strings.TrimSpace(room.NewKey)))
 		if newKey == "" {
 			newKey = key
 		}
@@ -757,36 +757,36 @@ func insertOMDBChatRoomMemberExec(exec interface {
 			isActive = "0"
 		}
 	}
-	_, _ = exec.Exec(`INSERT INTO om_chatroom_user (chatroom_id, server_user_id, role, is_active, user_display_name) VALUES (?, ?, ?, ?, ?)`,
+	_, _ = exec.Exec(`INSERT OR REPLACE INTO om_chatroom_user (chatroom_id, server_user_id, role, is_active, user_display_name) VALUES (?, ?, ?, ?, ?)`,
 		roomID, m.ServerUserID, role, isActive, strings.TrimSpace(m.DisplayName))
 }
 
 func updateOMDBChatRoomAdminOnly(profileDir, roomKey string, adminOnly bool) {
-	if strings.TrimSpace(profileDir) == "" || strings.TrimSpace(roomKey) == "" {
+	key := strings.ToLower(bareJID(strings.TrimSpace(roomKey)))
+	if strings.TrimSpace(profileDir) == "" || key == "" {
 		return
 	}
 	v := "0"
 	if adminOnly {
 		v = "1"
 	}
-	key := strings.TrimSpace(roomKey)
 	_ = withOMDB(profileDir, func(db *sql.DB) error {
-		_, _ = db.Exec(`UPDATE om_chatroom SET admin_only_chat = ? WHERE chatroom_key = ? OR chatroom_new_key = ?`, v, key, key)
+		_, _ = db.Exec(`UPDATE om_chatroom SET admin_only_chat = ? WHERE chatroom_key = (? COLLATE NOCASE) OR chatroom_new_key = (? COLLATE NOCASE)`, v, key, key)
 		return nil
 	})
 }
 
 func updateOMDBChatRoomLeaveRoom(profileDir, roomKey string, allowLeave bool) {
-	if strings.TrimSpace(profileDir) == "" || strings.TrimSpace(roomKey) == "" {
+	key := strings.ToLower(bareJID(strings.TrimSpace(roomKey)))
+	if strings.TrimSpace(profileDir) == "" || key == "" {
 		return
 	}
 	v := "0"
 	if allowLeave {
 		v = "1"
 	}
-	key := strings.TrimSpace(roomKey)
 	_ = withOMDB(profileDir, func(db *sql.DB) error {
-		_, _ = db.Exec(`UPDATE om_chatroom SET leave_room = ? WHERE chatroom_key = ? OR chatroom_new_key = ?`, v, key, key)
+		_, _ = db.Exec(`UPDATE om_chatroom SET leave_room = ? WHERE chatroom_key = (? COLLATE NOCASE) OR chatroom_new_key = (? COLLATE NOCASE)`, v, key, key)
 		return nil
 	})
 }
@@ -1194,6 +1194,7 @@ func loadMetadataSnapshot(profileDir string) (*MetadataCache, error) {
 		}
 		if err == nil {
 			defer roomRows.Close()
+			roomIndexByKey := make(map[string]int)
 			for roomRows.Next() {
 				var r Chatroom
 				var oldName, newName, adminOnly, isAct, leaveRoom, notif, updDate, isRemote, remoteIDStr string
@@ -1225,7 +1226,20 @@ func loadMetadataSnapshot(profileDir string) (*MetadataCache, error) {
 					if canonical == "" {
 						canonical = r.NewKey
 					}
-					cache.Chatrooms = append(cache.Chatrooms, r)
+					normKey := strings.ToLower(bareJID(strings.TrimSpace(canonical)))
+					if normKey != "" {
+						if idx, exists := roomIndexByKey[normKey]; exists {
+							if r.ChatroomID < cache.Chatrooms[idx].ChatroomID {
+								continue
+							}
+							cache.Chatrooms[idx] = r
+						} else {
+							roomIndexByKey[normKey] = len(cache.Chatrooms)
+							cache.Chatrooms = append(cache.Chatrooms, r)
+						}
+					} else {
+						cache.Chatrooms = append(cache.Chatrooms, r)
+					}
 					if r.Key != "" {
 						cache.RoomsByKey[r.Key] = r
 						cache.RoomCanonicalKey[r.Key] = canonical
@@ -1636,7 +1650,19 @@ func resolveMessageIdentity(m *Message, meta *MetadataCache, selfName string) {
 			m.From = peer
 		}
 	}
-	m.ConvoKey = "dm:" + strings.ToLower(strings.TrimSpace(peer))
+	uid := m.UserID
+	if matchedContact != nil && matchedContact.ServerUserID > 0 {
+		uid = matchedContact.ServerUserID
+		m.UserID = uid
+	}
+	m.ConvoKey = dmConvoKey(uid, peer)
+}
+
+func dmConvoKey(uid int64, fallbackPeer string) string {
+	if uid > 0 {
+		return fmt.Sprintf("dm:uid:%d", uid)
+	}
+	return "dm:" + strings.ToLower(strings.TrimSpace(fallbackPeer))
 }
 
 func parseNumericPeerID(raw string) int64 {

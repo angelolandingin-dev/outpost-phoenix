@@ -347,23 +347,49 @@
   }
 
   function normalizeAvatarBlobUrls(contacts, rooms) {
+    const prevBlobUrls = new Set();
+    for (const u of contactAvatarMap.values()) {
+      if (u && String(u).startsWith("blob:")) prevBlobUrls.add(u);
+    }
+    for (const u of roomAvatarMap.values()) {
+      if (u && String(u).startsWith("blob:")) prevBlobUrls.add(u);
+    }
+
     contactAvatarMap.clear();
     roomAvatarMap.clear();
+    const activeBlobUrls = new Set();
+
     for (const c of contacts || []) {
       if (!c) continue;
       if (c.avatarUrl && String(c.avatarUrl).startsWith("data:")) {
         c.avatarUrl = toAvatarBlobUrl(c.avatarUrl);
       }
-      const key = (c.displayName || "").trim().toLowerCase();
-      if (key && c.avatarUrl) contactAvatarMap.set(key, c.avatarUrl);
+      if (c.avatarUrl) {
+        if (String(c.avatarUrl).startsWith("blob:")) activeBlobUrls.add(c.avatarUrl);
+        if (Number(c.serverUserId) > 0) {
+          contactAvatarMap.set("uid:" + Number(c.serverUserId), c.avatarUrl);
+        }
+        const key = (c.displayName || "").trim().toLowerCase();
+        if (key) contactAvatarMap.set(key, c.avatarUrl);
+      }
     }
     for (const r of rooms || []) {
       if (!r) continue;
       if (r.avatarUrl && String(r.avatarUrl).startsWith("data:")) {
         r.avatarUrl = toAvatarBlobUrl(r.avatarUrl);
       }
-      const key = (r.name || "").trim().toLowerCase();
-      if (key && r.avatarUrl) roomAvatarMap.set(key, r.avatarUrl);
+      if (r.avatarUrl) {
+        if (String(r.avatarUrl).startsWith("blob:")) activeBlobUrls.add(r.avatarUrl);
+        const key = (r.name || "").trim().toLowerCase();
+        if (key) roomAvatarMap.set(key, r.avatarUrl);
+      }
+    }
+
+    for (const [fp, blobUrl] of avatarBlobCache.entries()) {
+      if (prevBlobUrls.has(blobUrl) && !activeBlobUrls.has(blobUrl)) {
+        try { URL.revokeObjectURL(blobUrl); } catch (_) {}
+        avatarBlobCache.delete(fp);
+      }
     }
   }
 
@@ -387,15 +413,35 @@
     }
   }
 
-  function getContactAvatar(name) {
+  function getContactAvatar(name, serverUserId = 0) {
+    const uid = Number(serverUserId || 0);
+    if (uid > 0) {
+      const uidKey = "uid:" + uid;
+      const hitByUid = contactAvatarMap.get(uidKey);
+      if (hitByUid) return hitByUid;
+      const cByUid = state.contacts.find((u) => Number(u.serverUserId) === uid);
+      if (cByUid && cByUid.avatarUrl) {
+        const blob = toAvatarBlobUrl(cByUid.avatarUrl);
+        contactAvatarMap.set(uidKey, blob);
+        const lowName = (cByUid.displayName || "").trim().toLowerCase();
+        if (lowName) contactAvatarMap.set(lowName, blob);
+        return blob;
+      }
+    }
     if (!name) return "";
-    const low = String(name).trim().toLowerCase();
+    const raw = String(name).trim();
+    if (raw.startsWith("uid:")) {
+      const hit = contactAvatarMap.get(raw);
+      if (hit) return hit;
+    }
+    const low = raw.toLowerCase();
     const hit = contactAvatarMap.get(low);
     if (hit) return hit;
     const c = state.contacts.find((u) => (u.displayName || "").trim().toLowerCase() === low);
     if (c && c.avatarUrl) {
       const blob = toAvatarBlobUrl(c.avatarUrl);
       contactAvatarMap.set(low, blob);
+      if (Number(c.serverUserId) > 0) contactAvatarMap.set("uid:" + Number(c.serverUserId), blob);
       return blob;
     }
     return "";
@@ -415,8 +461,8 @@
     return "";
   }
 
-  function avatarInner(name, isRoom = false, explicitUrl = "") {
-    const rawUrl = explicitUrl || (isRoom ? getRoomAvatar(name) : getContactAvatar(name));
+  function avatarInner(name, isRoom = false, explicitUrl = "", serverUserId = 0) {
+    const rawUrl = explicitUrl || (isRoom ? getRoomAvatar(name) : getContactAvatar(name, serverUserId));
     const url = rawUrl ? toAvatarBlobUrl(rawUrl) : "";
     if (!url && isRoom) return ICONS.hash;
     if (url) {
@@ -478,6 +524,18 @@
     api()?.NotifyUser(title, body, urgent, convoKey || "");
   }
 
+  const READ_SENT_IDS_MAX = 2000;
+  function markReadSentId(id) {
+    if (!id) return;
+    if (state.readSentIds.has(id)) state.readSentIds.delete(id);
+    state.readSentIds.add(id);
+    while (state.readSentIds.size > READ_SENT_IDS_MAX) {
+      const oldest = state.readSentIds.values().next().value;
+      if (oldest === undefined) break;
+      state.readSentIds.delete(oldest);
+    }
+  }
+
   function sendReadReceiptsForConvo(key) {
     if (!key || state.config.sendReadReceipts === false) return;
     const cur = getActiveConversationObj();
@@ -493,7 +551,7 @@
     }
     if (!unreadIds.length) return;
     const batch = unreadIds.slice(-25);
-    for (const id of batch) state.readSentIds.add(id);
+    for (const id of batch) markReadSentId(id);
     api()?.MarkMessagesRead(cur.chatKey || "", cur.title, cur.isRoom, batch).catch(() => {});
   }
 
@@ -1259,11 +1317,39 @@
     return "";
   }
 
+  function dmConvoKeyForContact(c) {
+    if (c && Number(c.serverUserId) > 0) {
+      return "dm:uid:" + Number(c.serverUserId);
+    }
+    return "dm:" + String(c?.displayName || "").trim().toLowerCase();
+  }
+
+  function findContactForDmKey(key) {
+    if (!key || !String(key).startsWith("dm:")) return null;
+    const contacts = state.contacts || [];
+    if (key.startsWith("dm:uid:")) {
+      const uid = Number(key.slice(7));
+      if (uid > 0) {
+        const byUid = contacts.find((c) => Number(c.serverUserId) === uid);
+        if (byUid) return byUid;
+      }
+    }
+    const rawName = key.slice(3).trim().toLowerCase();
+    if (!rawName) return null;
+    return contacts.find((c) => (c.displayName || "").trim().toLowerCase() === rawName) || null;
+  }
+
   function messageConvoKey(m) {
-    if (m.convoKey) return m.convoKey;
+    if (m.convoKey && (m.convoKey.startsWith("room:") || m.convoKey.startsWith("dm:uid:"))) {
+      return m.convoKey;
+    }
     if (m.room || m.isChatroom || m.isGroupchat) {
       return "room:" + (m.groupChatKey || m.room || "group");
     }
+    if (Number(m.userId) > 0) {
+      return "dm:uid:" + Number(m.userId);
+    }
+    if (m.convoKey) return m.convoKey;
     const peer = m.peerName || (m.isOutgoing ? m.to : m.from) || "unknown";
     return "dm:" + peer.trim().toLowerCase();
   }
@@ -3144,24 +3230,39 @@
       let title = messageConvoTitle(m);
       let contact = null;
       if (!isRoom) {
-        contact = contactByName.get(title.toLowerCase()) || null;
-        if (!contact && /^\d+$/.test(title.trim())) {
-          contact = contactByServerId.get(title.trim()) || null;
+        if (key.startsWith("dm:uid:")) {
+          const uid = key.slice(7).trim();
+          if (uid) contact = contactByServerId.get(uid) || null;
+        }
+        if (!contact && Number(m.userId) > 0) {
+          contact = contactByServerId.get(String(Number(m.userId))) || null;
         }
         if (!contact && m.chatKey) {
           const bare = String(m.chatKey).toLowerCase().split("/")[0];
           contact = contactByBare.get(bare) || contactByServerId.get(bare.split("@")[0]) || null;
         }
-        if (!contact && m.userId) {
-          contact = contactByServerId.get(String(m.userId)) || null;
+        if (!contact && /^\d+$/.test(title.trim())) {
+          contact = contactByServerId.get(title.trim()) || null;
         }
-        if (contact && contact.displayName && (/^\d+$/.test(title.trim()) || /^dm:\d+$/.test(key))) {
-          title = contact.displayName;
-          key = "dm:" + contact.displayName.trim().toLowerCase();
-          m.convoKey = key;
-          m.peerName = contact.displayName;
-          if (!m.isOutgoing && /^\d+$/.test(String(m.from || "").trim())) m.from = contact.displayName;
-          if (m.isOutgoing && /^\d+$/.test(String(m.to || "").trim())) m.to = contact.displayName;
+        if (!contact) {
+          contact = contactByName.get(title.trim().toLowerCase()) || null;
+        }
+        if (contact) {
+          const canonicalKey = dmConvoKeyForContact(contact);
+          if (canonicalKey.startsWith("dm:uid:")) {
+            key = canonicalKey;
+            m.convoKey = key;
+          }
+          if (contact.displayName && (/^\d+$/.test(title.trim()) || /^dm:\d+$/.test(key))) {
+            title = contact.displayName;
+            if (!key.startsWith("dm:uid:")) {
+              key = canonicalKey;
+              m.convoKey = key;
+            }
+            m.peerName = contact.displayName;
+            if (!m.isOutgoing && /^\d+$/.test(String(m.from || "").trim())) m.from = contact.displayName;
+            if (m.isOutgoing && /^\d+$/.test(String(m.to || "").trim())) m.to = contact.displayName;
+          }
         }
       }
       let entry = map.get(key);
@@ -3172,6 +3273,7 @@
         entry = {
           key,
           chatKey: room ? (room.key || room.newKey || "") : contact ? (contact.userKey || "") : (m.chatKey || ""),
+          serverUserId: !isRoom ? (contact ? Number(contact.serverUserId || 0) : Number(m.userId || 0)) : 0,
           title: room ? room.name : contact ? contact.displayName : title,
           isRoom,
           group: contact ? contact.groupName : m.peerGroup || "",
@@ -3295,14 +3397,15 @@
     const found = convoCache && convoCache.byKey.get(state.activeConvo);
     if (found) return found;
     if (state.activeConvo.startsWith("dm:")) {
-      const targetName = state.activeConvo.slice(3);
-      const contact = state.contacts.find(
-        (c) => (c.displayName || "").toLowerCase() === targetName
-      );
+      const contact = findContactForDmKey(state.activeConvo);
       if (contact) {
+        const canonicalKey = dmConvoKeyForContact(contact);
+        const byCanonical = convoCache && convoCache.byKey.get(canonicalKey);
+        if (byCanonical) return byCanonical;
         return {
-          key: state.activeConvo,
+          key: canonicalKey,
           chatKey: contact.userKey || "",
+          serverUserId: Number(contact.serverUserId || 0),
           title: contact.displayName,
           isRoom: false,
           group: contact.groupName || "",
@@ -3571,7 +3674,7 @@
           `<div class="dir-group-header"><span>${esc(role)}</span><span class="dir-group-count">${list.length}</span></div>`
         );
         for (const c of list) {
-          const key = "dm:" + (c.displayName || "").trim().toLowerCase();
+          const key = dmConvoKeyForContact(c);
           const active = state.activeConvo === key ? "active" : "";
           const unread = state.unreadByConvo.get(key) || 0;
           const [fg, bg] = hashColor(c.displayName);
@@ -5412,6 +5515,17 @@
   const linkPreviewQueue = [];
   let linkPreviewActive = 0;
 
+  const LINK_PREVIEW_CACHE_MAX = 256;
+  function setLinkPreviewCache(url, val) {
+    if (state.linkPreviews.has(url)) state.linkPreviews.delete(url);
+    state.linkPreviews.set(url, val);
+    while (state.linkPreviews.size > LINK_PREVIEW_CACHE_MAX) {
+      const oldest = state.linkPreviews.keys().next().value;
+      if (oldest === undefined) break;
+      state.linkPreviews.delete(oldest);
+    }
+  }
+
   function pumpLinkPreviewQueue() {
     if (typeof api()?.UnfurlURL !== "function") {
       linkPreviewQueue.length = 0;
@@ -5428,11 +5542,11 @@
       api().UnfurlURL(url)
         .then((res) => {
           const valid = res && (res.title || res.description) ? res : null;
-          state.linkPreviews.set(url, valid);
+          setLinkPreviewCache(url, valid);
           patchLinkPreviewSlots(url, valid);
         })
         .catch(() => {
-          state.linkPreviews.set(url, null);
+          setLinkPreviewCache(url, null);
           patchLinkPreviewSlots(url, null);
         })
         .finally(() => {
@@ -5715,21 +5829,32 @@
 
     const convos = convosArg || buildConversations();
     const byKey = new Map(convos.map((c) => [c.key, c]));
+    const seenTabKeys = new Set();
     const items = [];
     for (const rk of recentKeys) {
       if (byKey.has(rk)) {
-        items.push(byKey.get(rk));
+        if (!seenTabKeys.has(rk)) {
+          seenTabKeys.add(rk);
+          items.push(byKey.get(rk));
+        }
       } else if (rk.startsWith("dm:")) {
-        const rawName = rk.slice(3);
-        const contact = (state.contacts || []).find((c) => (c.displayName || "").trim().toLowerCase() === rawName);
+        const contact = findContactForDmKey(rk);
         if (contact) {
-          items.push({
-            key: rk,
-            title: contact.displayName,
-            isRoom: false,
-            status: contact.status || "",
-            avatarUrl: contact.avatarUrl || "",
-          });
+          const canonicalKey = dmConvoKeyForContact(contact);
+          if (seenTabKeys.has(canonicalKey)) continue;
+          seenTabKeys.add(canonicalKey);
+          if (byKey.has(canonicalKey)) {
+            items.push(byKey.get(canonicalKey));
+          } else {
+            items.push({
+              key: canonicalKey,
+              title: contact.displayName,
+              isRoom: false,
+              status: contact.status || "",
+              avatarUrl: contact.avatarUrl || "",
+              serverUserId: Number(contact.serverUserId || 0),
+            });
+          }
         }
       }
     }
@@ -6122,7 +6247,7 @@
     const out = [];
     for (const c of convos) {
       if (!c.chatKey) continue;
-      const id = `${c.isRoom ? "room" : "dm"}:${c.chatKey.toLowerCase()}`;
+      const id = c.isRoom ? `room:${c.chatKey.toLowerCase()}` : (c.key || `dm:${c.chatKey.toLowerCase()}`);
       if (seen.has(id)) continue;
       seen.add(id);
       out.push({ id, title: c.title, chatKey: c.chatKey, isRoom: Boolean(c.isRoom), status: c.status || "", sub: c.isRoom ? "Chatroom" : (c.group || normalizeStatusLabel(c.status) || "Direct message") });
@@ -6130,7 +6255,7 @@
     for (const ct of state.contacts || []) {
       const ck = ct.userKey || (ct.serverUserId ? `${ct.serverUserId}@a` : "");
       if (!ck || !ct.displayName) continue;
-      const id = `dm:${ck.toLowerCase()}`;
+      const id = dmConvoKeyForContact(ct);
       if (seen.has(id)) continue;
       seen.add(id);
       out.push({ id, title: ct.displayName, chatKey: ck, isRoom: false, status: ct.status || "", sub: ct.groupName || normalizeStatusLabel(ct.status) || "Contact" });
@@ -7285,14 +7410,27 @@
     const toStr = String(h.to || "").trim();
     const peer = selfNames.has(fromStr.toLowerCase()) ? (toStr || fromStr) : (fromStr || toStr);
     const cleanPeer = peer.replace(/@[^@]+$/, "").trim();
-    const contact = state.contacts.find(
-      (c) =>
-        String(c.displayName || "").toLowerCase() === cleanPeer.toLowerCase() ||
-        String(c.jid || "").toLowerCase() === peer.toLowerCase()
-    );
+    let contact = null;
+    if (Number(h.userId) > 0) {
+      contact = state.contacts.find((c) => Number(c.serverUserId) === Number(h.userId)) || null;
+    }
+    if (!contact && /^\d+$/.test(cleanPeer)) {
+      contact = state.contacts.find((c) => Number(c.serverUserId) === Number(cleanPeer)) || null;
+    }
+    if (!contact) {
+      contact = state.contacts.find(
+        (c) =>
+          String(c.displayName || "").toLowerCase() === cleanPeer.toLowerCase() ||
+          String(c.jid || "").toLowerCase() === peer.toLowerCase() ||
+          String(c.userKey || "").toLowerCase().split("/")[0] === peer.toLowerCase().split("/")[0]
+      ) || null;
+    }
     const label = (contact && contact.displayName) || cleanPeer || "Direct message";
+    const key = contact
+      ? dmConvoKeyForContact(contact)
+      : (Number(h.userId) > 0 ? "dm:uid:" + Number(h.userId) : "dm:" + label.toLowerCase());
     return {
-      key: "dm:" + label.toLowerCase(),
+      key,
       label,
     };
   }
@@ -7411,14 +7549,14 @@
         const seenKeys = new Set(matchedConvos.map((c) => c.key));
         const matchedPeople = state.contacts
           .filter((c) => !c.isHidden && (c.displayName || "").toLowerCase().includes(q))
-          .filter((c) => !seenKeys.has("dm:" + c.displayName.toLowerCase()))
+          .filter((c) => !seenKeys.has(dmConvoKeyForContact(c)))
           .slice(0, 5);
         if (matchedPeople.length) {
           items.push({ type: "group", label: "People" });
           for (const p of matchedPeople) {
             items.push({
               type: "convo",
-              key: "dm:" + p.displayName.toLowerCase(),
+              key: dmConvoKeyForContact(p),
               title: p.displayName,
               sub: p.groupName || p.email || "Contact",
             });
@@ -8818,7 +8956,7 @@
       if (!c) return;
       setActiveRailTab("all");
       renderSidebar();
-      selectConversation("dm:" + (c.displayName || "").trim().toLowerCase());
+      selectConversation(dmConvoKeyForContact(c));
     });
 
     $("onlineOnlyBtn").onclick = () => {
@@ -11362,6 +11500,68 @@
     state.contacts = data.contacts || [];
     state.chatrooms = data.chatrooms || [];
     normalizeAvatarBlobUrls(state.contacts, state.chatrooms);
+
+    // One-time seamless migration of legacy dm:<displayName> keys to dm:uid:<serverUserId>
+    const legacyKeyToUidKey = new Map();
+    for (const c of state.contacts) {
+      if (!c) continue;
+      const uid = Number(c.serverUserId || 0);
+      const lowName = String(c.displayName || "").trim().toLowerCase();
+      if (uid > 0 && lowName) {
+        const legacy = "dm:" + lowName;
+        if (!legacyKeyToUidKey.has(legacy)) {
+          legacyKeyToUidKey.set(legacy, "dm:uid:" + uid);
+        }
+      }
+    }
+    if (legacyKeyToUidKey.size > 0) {
+      let configChanged = false;
+      const remapList = (arr) => {
+        if (!Array.isArray(arr) || !arr.length) return arr;
+        let changed = false;
+        const seen = new Set();
+        const out = [];
+        for (const k of arr) {
+          const mapped = legacyKeyToUidKey.get(k) || k;
+          if (mapped !== k) changed = true;
+          if (!seen.has(mapped)) {
+            seen.add(mapped);
+            out.push(mapped);
+          } else {
+            changed = true;
+          }
+        }
+        if (changed) configChanged = true;
+        return changed ? out : arr;
+      };
+      const remapRecord = (obj) => {
+        if (!obj || typeof obj !== "object") return obj;
+        let changed = false;
+        const next = {};
+        for (const [k, v] of Object.entries(obj)) {
+          const mapped = legacyKeyToUidKey.get(k) || k;
+          if (mapped !== k) changed = true;
+          if (!(mapped in next) || mapped === k) {
+            next[mapped] = v;
+          }
+        }
+        if (changed) configChanged = true;
+        return changed ? next : obj;
+      };
+      state.config.pinnedConvos = remapList(state.config.pinnedConvos);
+      state.config.mutedConvos = remapList(state.config.mutedConvos);
+      state.config.archivedConvos = remapList(state.config.archivedConvos);
+      state.config.recentConvos = remapList(state.config.recentConvos);
+      state.config.convoNotifyModes = remapRecord(state.config.convoNotifyModes);
+      state.config.convoMuteUntil = remapRecord(state.config.convoMuteUntil);
+      if (state.activeConvo && legacyKeyToUidKey.has(state.activeConvo)) {
+        state.activeConvo = legacyKeyToUidKey.get(state.activeConvo);
+      }
+      if (configChanged) {
+        api()?.SaveConfig?.(state.config)?.catch?.(() => {});
+      }
+    }
+
     invalidateConvoCache();
     state.presets = data.presets || [];
     state.availableMonths = data.availableMonths || [];
@@ -11378,6 +11578,20 @@
     }
 
     const draftsReloaded = loadPersistedDrafts();
+    if (legacyKeyToUidKey.size > 0 && state.drafts.size > 0) {
+      let draftsChanged = false;
+      for (const [k, val] of Array.from(state.drafts.entries())) {
+        const mapped = legacyKeyToUidKey.get(k);
+        if (mapped && mapped !== k) {
+          if (!state.drafts.has(mapped)) {
+            state.drafts.set(mapped, val);
+          }
+          state.drafts.delete(k);
+          draftsChanged = true;
+        }
+      }
+      if (draftsChanged) persistDrafts();
+    }
     if (draftsReloaded && state.activeConvo) {
       restoreDraftForConvo(state.activeConvo);
     }
