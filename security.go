@@ -200,6 +200,12 @@ func (a *App) allowLocalPath(p string) {
 	a.allowedPathsMu.Unlock()
 }
 
+func (a *App) clearAllowedLocalPaths() {
+	a.allowedPathsMu.Lock()
+	a.allowedPaths = nil
+	a.allowedPathsMu.Unlock()
+}
+
 func (a *App) isAllowedLocalPath(candidate string) bool {
 	key := normalizeAllowedPathKey(candidate)
 	if key == "" {

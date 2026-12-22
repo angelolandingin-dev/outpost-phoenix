@@ -86,6 +86,7 @@ func closePooledSQLiteConns() {
 		omDBConn = nil
 		omDBConnPath = ""
 	}
+	omDBInited = make(map[string]bool)
 	omDBWriteMu.Unlock()
 
 	omLogWriteMu.Lock()
@@ -94,6 +95,7 @@ func closePooledSQLiteConns() {
 		omLogConn = nil
 		omLogConnPath = ""
 	}
+	omLogColsCache = make(map[string]map[string]bool)
 	omLogWriteMu.Unlock()
 
 	seenDBMu.Lock()
@@ -102,6 +104,7 @@ func closePooledSQLiteConns() {
 		seenDBConn = nil
 		seenDBConnPath = ""
 	}
+	seenDBInited = make(map[string]bool)
 	seenDBMu.Unlock()
 }
 
@@ -246,6 +249,54 @@ func ensureOMDBTables(db *sql.DB) error {
 			return err
 		}
 	}
+	dedupAndIndex := []string{
+		`UPDATE om_chatroom SET chatroom_key = trim(chatroom_key) WHERE chatroom_key IS NOT NULL AND chatroom_key != trim(chatroom_key)`,
+		`UPDATE om_chatroom_user
+		 SET chatroom_id = (
+			SELECT MAX(r2.chatroom_id)
+			FROM om_chatroom r2
+			WHERE lower(trim(r2.chatroom_key)) = (
+				SELECT lower(trim(r1.chatroom_key))
+				FROM om_chatroom r1
+				WHERE r1.chatroom_id = om_chatroom_user.chatroom_id
+			)
+		 )
+		 WHERE chatroom_id IN (
+			SELECT r.chatroom_id
+			FROM om_chatroom r
+			WHERE trim(COALESCE(r.chatroom_key, '')) != ''
+			  AND r.chatroom_id NOT IN (
+				SELECT MAX(chatroom_id)
+				FROM om_chatroom
+				WHERE trim(COALESCE(chatroom_key, '')) != ''
+				GROUP BY lower(trim(chatroom_key))
+			  )
+		 )`,
+		`DELETE FROM om_chatroom
+		 WHERE trim(COALESCE(chatroom_key, '')) != ''
+		   AND chatroom_id NOT IN (
+			SELECT MAX(chatroom_id)
+			FROM om_chatroom
+			WHERE trim(COALESCE(chatroom_key, '')) != ''
+			GROUP BY lower(trim(chatroom_key))
+		   )`,
+		`DELETE FROM om_chatroom_user
+		 WHERE rowid NOT IN (
+			SELECT MAX(rowid)
+			FROM om_chatroom_user
+			GROUP BY chatroom_id, server_user_id
+		 )`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_om_chatroom_key_nocase
+		 ON om_chatroom(chatroom_key COLLATE NOCASE)
+		 WHERE chatroom_key != ''`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_om_chatroom_user_pair
+		 ON om_chatroom_user(chatroom_id, server_user_id)`,
+	}
+	for _, stmt := range dedupAndIndex {
+		if _, err := db.Exec(stmt); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -384,6 +435,15 @@ func ensureOMLogMonthTable(db *sql.DB, table string) error {
 			[is_offline] Boolean
 		)
 	`)
+	_, _ = db.Exec(`
+		DELETE FROM om_starred_messages
+		WHERE rowid NOT IN (
+			SELECT MAX(rowid)
+			FROM om_starred_messages
+			GROUP BY lower(COALESCE(message_id, ''))
+		)
+	`)
+	_, _ = db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_om_starred_msgid ON om_starred_messages(message_id COLLATE NOCASE)`)
 	ddl := fmt.Sprintf(`
 		CREATE TABLE IF NOT EXISTS %s (
 			log_id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
@@ -697,7 +757,7 @@ func saveOMLogStarred(profileDir, username string, msg Message) {
 			typ = typ[:1]
 		}
 		now := time.Now().Format("2006-01-02 15:04:05")
-		_, _ = db.Exec(`INSERT INTO om_starred_messages (created_time, user_id, type, message_id, message, is_file, file_name, file_path, is_groupchat, is_chatroom, groupchat_key, updated_time, from_name, is_offline) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+		_, _ = db.Exec(`INSERT OR REPLACE INTO om_starred_messages (created_time, user_id, type, message_id, message, is_file, file_name, file_path, is_groupchat, is_chatroom, groupchat_key, updated_time, from_name, is_offline) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
 			msg.Date+" "+msg.Time, msg.UserID, typ, msgID, msg.Message, boolToInt(msg.IsFile), msg.FileName, msg.FilePath,
 			boolToInt(msg.IsGroupchat || msg.IsChatroom), boolToInt(msg.IsChatroom), groupKey, now, msg.From)
 	})

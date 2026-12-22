@@ -73,8 +73,8 @@ func TestResolveMessageIdentityMergesRenamedDMContactByServerUserID(t *testing.T
 	resolveMessageIdentity(&outOld, meta, "Mark Angelo Landingin")
 
 	for name, m := range map[string]Message{"oldMsg": oldMsg, "newMsg": newMsg, "outOld": outOld} {
-		if m.ConvoKey != "dm:alex soriano" || m.PeerName != "Alex Soriano" {
-			t.Fatalf("%s resolved to convoKey=%q peer=%q, want dm:alex soriano / Alex Soriano", name, m.ConvoKey, m.PeerName)
+		if m.ConvoKey != "dm:uid:4" || m.PeerName != "Alex Soriano" {
+			t.Fatalf("%s resolved to convoKey=%q peer=%q, want dm:uid:4 / Alex Soriano", name, m.ConvoKey, m.PeerName)
 		}
 	}
 }
