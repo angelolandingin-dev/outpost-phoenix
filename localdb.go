@@ -886,10 +886,6 @@ func repairOMLogCompatibility(profileDir, username string, usersByName map[strin
 			if avail["is_chatroom"] && avail["is_groupchat"] {
 				_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET is_groupchat = 1 WHERE is_chatroom = 1 AND COALESCE(is_groupchat, 0) = 0`, tbl))
 			}
-			// Auto-clean broken v0.13.0-v0.13.1 Outpost rooms (<uid>_<ts>@conference.a) which Output Messenger never creates
-			if avail["groupchat_key"] {
-				_, _ = db.Exec(fmt.Sprintf(`DELETE FROM "%s" WHERE lower(COALESCE(groupchat_key, '')) LIKE '%%@conference.a'`, tbl))
-			}
 			// Drop phantom rows from the official server misparsing
 			// StarredMessages<year>.csv as offline chat rows.
 			if avail["message"] && avail["message_id"] {

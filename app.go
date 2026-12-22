@@ -4273,15 +4273,19 @@ func (a *App) SyncBacklog(days int) error {
 	client := a.xmpp
 	connected := a.status.Connected
 	profDir := a.profileDir
+	hasActiveRooms := a.meta != nil && len(a.meta.Chatrooms) > 0
+	hasRoomMessages := false
 	var lastStarID, lastStarUTC string
 	for i := len(a.messages) - 1; i >= 0; i-- {
 		m := a.messages[i]
-		if m.IsStarred && strings.TrimSpace(m.MessageID) != "" {
+		if m.IsChatroom || m.IsGroupchat {
+			hasRoomMessages = true
+		}
+		if lastStarID == "" && m.IsStarred && strings.TrimSpace(m.MessageID) != "" {
 			lastStarID = strings.TrimSpace(m.MessageID)
 			if parsed, err := time.ParseInLocation("2006-01-02 15:04:05", m.Date+" "+m.Time, time.Local); err == nil {
 				lastStarUTC = parsed.UTC().Format("2006-01-02 15:04:05")
 			}
-			break
 		}
 	}
 	a.mu.RUnlock()
@@ -4296,11 +4300,12 @@ func (a *App) SyncBacklog(days int) error {
 
 	// Non-destructive cursor + modified_at sync: on reconnects, pull everything
 	// created or modified since the last completed sync (with a 60s skew cushion)
-	// and paginate through has_more='1' via after_id. On a fresh profile with no
-	// LastSyncUTC yet, backfill the requested day window in pages.
+	// and paginate through has_more='1' via after_id. If the user has active rooms
+	// but zero local room messages (e.g. recovering from the @conference.a cleanup
+	// bug), do a full windowed backfill once instead of skipping older room rows.
 	sinceUTC := ""
 	syncDays := days
-	if profDir != "" {
+	if profDir != "" && !(hasActiveRooms && !hasRoomMessages) {
 		if saved := strings.TrimSpace(getOMDBSetting(profDir, "LastSyncUTC")); saved != "" {
 			if t, err := time.ParseInLocation("2006-01-02 15:04:05", saved, time.UTC); err == nil {
 				sinceUTC = t.Add(-60 * time.Second).Format("2006-01-02 15:04:05")
