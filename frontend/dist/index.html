@@ -468,6 +468,10 @@
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
             <span>Account</span>
           </button>
+          <button type="button" class="settings-nav-btn" data-stab="security">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+            <span>Security</span>
+          </button>
           <button type="button" class="settings-nav-btn" data-stab="advanced">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
             <span>Advanced</span>
@@ -1055,7 +1059,44 @@
             </div>
           </div>
 
-          <!-- Tab 6: Advanced -->
+          <!-- Tab 6: Security -->
+          <div class="settings-pane" data-spane="security">
+            <div class="setting-section">
+              <div class="section-label">Change Password</div>
+              <div class="sec-card">
+                <div class="sec-form-grid">
+                  <label class="profile-field">
+                    <span>Current password</span>
+                    <input type="password" id="secCurPass" placeholder="Enter current password" autocomplete="current-password" />
+                  </label>
+                  <label class="profile-field">
+                    <span>New password</span>
+                    <input type="password" id="secNewPass" placeholder="At least 8 characters" autocomplete="new-password" />
+                  </label>
+                  <label class="profile-field">
+                    <span>Confirm new password</span>
+                    <input type="password" id="secConfirmPass" placeholder="Re-enter new password" autocomplete="new-password" />
+                  </label>
+                </div>
+                <div class="sec-actions-row">
+                  <div class="sec-inline-msg hidden" id="secPassMsg" role="status"></div>
+                  <button type="button" class="btn-primary" id="secUpdatePassBtn">Update password</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="setting-section">
+              <div class="sec-section-head">
+                <div class="section-label">Active Sessions</div>
+                <button type="button" class="btn-ghost" id="secRefreshSessionsBtn">Refresh</button>
+              </div>
+              <div class="sessions-list" id="secSessionsList">
+                <div class="sessions-empty">Open this tab to load active sessions.</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Tab 7: Advanced -->
           <div class="settings-pane" data-spane="advanced">
             <div class="setting-section">
               <div class="section-label">Custom CSS &amp; Theme Sharing</div>

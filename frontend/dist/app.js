@@ -176,6 +176,8 @@
     freshIds: new Set(),
     imageCache: new Map(),
     mdCache: new Map(),
+    linkPreviews: new Map(),
+    linkPreviewPending: new Set(),
     pendingAttaches: [],
     mdModalRaw: "",
     mdModalPath: "",
@@ -1086,7 +1088,7 @@
   function parseReactions(raw) {
     if (!raw) return [];
     const groups = new Map();
-    const selfLower = (state.status.selfName || "").trim().toLowerCase();
+    const selfLower = (state.status.selfName || state.auth.displayName || "").trim().toLowerCase();
     const entries = String(raw).split(";").map((s) => s.trim()).filter(Boolean);
     for (const entry of entries) {
       const parts = entry.split("||");
@@ -4799,13 +4801,24 @@
       }
     }
 
+    const firstUrl = !isDeleted && !isBuzzMsg && displayText ? extractFirstUrl(displayText) : "";
+    let linkPreviewHtml = "";
+    if (firstUrl) {
+      if (state.linkPreviews.has(firstUrl)) {
+        const cachedPreview = state.linkPreviews.get(firstUrl);
+        if (cachedPreview) linkPreviewHtml = buildLinkPreviewCardHTML(firstUrl, cachedPreview);
+      } else {
+        linkPreviewHtml = `<div class="link-preview-slot" data-unfurl-url="${esc(firstUrl)}"></div>`;
+      }
+    }
+
     // Parsed emoji reaction chips (clickable to add/toggle/remove)
     const reactions = parseReactions(m.reactedUsers);
     const reactionsHtml = reactions.length
       ? `<div class="reactions-row">${reactions
           .map(
             (r) =>
-              `<button class="reaction-chip ${r.mine ? "mine" : ""}" data-react-key="${esc(freshKey)}" data-react-emoji="${esc(r.mine ? "" : r.emoji)}" data-react-group-emoji="${esc(r.emoji)}">${esc(r.emoji)}<span class="rx-count">${r.count}</span></button>`
+              `<button class="reaction-chip ${r.mine ? "mine" : ""}" data-react-key="${esc(freshKey)}" data-react-emoji="${esc(r.emoji)}" data-react-group-emoji="${esc(r.emoji)}">${esc(r.emoji)}<span class="rx-count">${r.count}</span></button>`
           )
           .join("")}</div>`
       : "";
@@ -4862,6 +4875,7 @@
               ${isDeleted ? "" : replyHtml}
               ${isDeleted ? "" : subjectHtml}
               ${bodyHtml}
+              ${isDeleted ? "" : linkPreviewHtml}
               ${isDeleted ? "" : fileHtml}
               ${isDeleted ? "" : pillsRow}
               ${isDeleted ? "" : ackFooterHtml}
@@ -4971,7 +4985,7 @@
     return `<div class="reactions-row">${reactions
       .map(
         (r) =>
-          `<button class="reaction-chip ${r.mine ? "mine" : ""}" data-react-key="${esc(freshKey)}" data-react-emoji="${esc(r.mine ? "" : r.emoji)}" data-react-group-emoji="${esc(r.emoji)}">${esc(r.emoji)}<span class="rx-count">${r.count}</span></button>`
+          `<button class="reaction-chip ${r.mine ? "mine" : ""}" data-react-key="${esc(freshKey)}" data-react-emoji="${esc(r.emoji)}" data-react-group-emoji="${esc(r.emoji)}">${esc(r.emoji)}<span class="rx-count">${r.count}</span></button>`
       )
       .join("")}</div>`;
   }
@@ -5099,6 +5113,7 @@
     }
     hydrateInlineImages();
     hydrateMarkdownPreviews();
+    hydrateLinkPreviews();
     if (state.chatSearch && !inChatSearchExpand) runChatSearch(false);
   }
 
@@ -5117,6 +5132,119 @@
     if (msg.isOutgoing) syncTimelineSeenIndicators();
     hydrateInlineImages();
     hydrateMarkdownPreviews();
+    hydrateLinkPreviews();
+  }
+
+  function extractFirstUrl(text) {
+    const m = String(text || "").match(/https?:\/\/[^\s<>()"`']+/i);
+    if (!m) return "";
+    return m[0].replace(/[.,;:!?)\]}]+$/, "");
+  }
+
+  function buildLinkPreviewCardHTML(url, preview) {
+    if (!preview || (!preview.title && !preview.description)) return "";
+    const targetUrl = preview.url && /^https?:\/\//i.test(preview.url) ? preview.url : url;
+    let site = String(preview.site || "").trim();
+    if (!site) {
+      try { site = new URL(targetUrl).hostname.replace(/^www\./i, ""); } catch (_) {}
+    }
+    const hasThumb = Boolean(preview.image && /^https?:\/\//i.test(preview.image));
+    return `
+      <div class="link-preview-card" role="button" tabindex="0" data-link-preview-url="${esc(targetUrl)}" title="${esc(targetUrl)}">
+        <div class="link-preview-body">
+          ${site ? `<div class="link-preview-site">${esc(site)}</div>` : ""}
+          ${preview.title ? `<div class="link-preview-title">${esc(preview.title)}</div>` : ""}
+          ${preview.description ? `<div class="link-preview-desc">${esc(preview.description)}</div>` : ""}
+        </div>
+        ${hasThumb ? `<div class="link-preview-thumb"><img src="${esc(preview.image)}" alt="" loading="lazy" decoding="async" /></div>` : ""}
+      </div>`;
+  }
+
+  function patchLinkPreviewSlots(url, preview) {
+    const tl = $("timeline");
+    if (!tl) return;
+    const slots = Array.from(tl.querySelectorAll(".link-preview-slot[data-unfurl-url]")).filter(
+      (el) => el.dataset.unfurlUrl === url
+    );
+    if (!slots.length) return;
+    const html = preview ? buildLinkPreviewCardHTML(url, preview) : "";
+    const wasAtBottom = state.pinBottom || isNearBottom();
+    const prevScrollTop = tl.scrollTop;
+    const prevScrollHeight = tl.scrollHeight;
+
+    for (const slot of slots) {
+      if (html) {
+        const tmp = document.createElement("div");
+        tmp.innerHTML = html.trim();
+        const card = tmp.firstElementChild;
+        if (card) slot.replaceWith(card);
+        else slot.remove();
+      } else {
+        slot.remove();
+      }
+    }
+
+    if (wasAtBottom) {
+      tl.scrollTop = tl.scrollHeight;
+    } else {
+      const delta = tl.scrollHeight - prevScrollHeight;
+      if (delta !== 0) {
+        const firstSlotAbove = slots.some((s) => s.offsetTop < prevScrollTop);
+        if (firstSlotAbove) tl.scrollTop = prevScrollTop + delta;
+      }
+    }
+  }
+
+  const linkPreviewQueue = [];
+  let linkPreviewActive = 0;
+
+  function pumpLinkPreviewQueue() {
+    if (typeof api()?.UnfurlURL !== "function") {
+      linkPreviewQueue.length = 0;
+      state.linkPreviewPending.clear();
+      return;
+    }
+    while (linkPreviewActive < 3 && linkPreviewQueue.length > 0) {
+      const url = linkPreviewQueue.shift();
+      if (!url || state.linkPreviews.has(url)) {
+        state.linkPreviewPending.delete(url);
+        continue;
+      }
+      linkPreviewActive++;
+      api().UnfurlURL(url)
+        .then((res) => {
+          const valid = res && (res.title || res.description) ? res : null;
+          state.linkPreviews.set(url, valid);
+          patchLinkPreviewSlots(url, valid);
+        })
+        .catch(() => {
+          state.linkPreviews.set(url, null);
+          patchLinkPreviewSlots(url, null);
+        })
+        .finally(() => {
+          state.linkPreviewPending.delete(url);
+          linkPreviewActive--;
+          pumpLinkPreviewQueue();
+        });
+    }
+  }
+
+  function hydrateLinkPreviews() {
+    const tl = $("timeline");
+    if (!tl) return;
+    const slots = tl.querySelectorAll(".link-preview-slot[data-unfurl-url]");
+    if (!slots.length) return;
+    for (const slot of slots) {
+      const url = slot.dataset.unfurlUrl;
+      if (!url) continue;
+      if (state.linkPreviews.has(url)) {
+        patchLinkPreviewSlots(url, state.linkPreviews.get(url));
+      } else if (!state.linkPreviewPending.has(url)) {
+        state.linkPreviewPending.add(url);
+        linkPreviewQueue.push(url);
+      }
+    }
+    pumpLinkPreviewQueue();
   }
 
   async function hydrateInlineImages() {
@@ -6763,21 +6891,43 @@
   }
 
   function applyLocalReaction(msg, emoji) {
-    const selfName = (state.status.selfName || "You").trim();
+    const selfName = (state.status.selfName || state.auth.displayName || "You").trim();
     const selfLower = selfName.toLowerCase();
-    const entries = String(msg.reactedUsers || "")
+    const targetEmoji = String(emoji || "").trim();
+    const rawEntries = String(msg.reactedUsers || "")
       .split(";")
       .map((s) => s.trim())
-      .filter(Boolean)
-      .filter((entry) => {
+      .filter(Boolean);
+
+    if (!targetEmoji) {
+      const filtered = rawEntries.filter((entry) => {
         const u = (entry.split("||")[0] || "").trim().toLowerCase();
         return !selfLower || u !== selfLower;
       });
-    if (emoji) {
-      entries.push(`${selfName}||${emoji}||${formatLocalTimestamp(new Date())}`);
+      msg.reactedUsers = filtered.join(";");
+      return true;
     }
-    msg.reactedUsers = entries.join(";");
+
+    let existed = false;
+    const kept = [];
+    for (const entry of rawEntries) {
+      const parts = entry.split("||");
+      const u = (parts[0] || "").trim().toLowerCase();
+      const em = (parts[1] || "").trim();
+      if (selfLower && u === selfLower && em === targetEmoji) {
+        existed = true;
+        continue;
+      }
+      kept.push(entry);
+    }
+    if (!existed) {
+      kept.push(`${selfName}||${targetEmoji}||${formatLocalTimestamp(new Date())}`);
+    }
+    msg.reactedUsers = kept.join(";");
+    return existed;
   }
+
+  const pendingSelfReactions = new Map();
 
   async function sendReaction(msgKey, emoji) {
     const msg = state.messages.find((m) => `${m.table}:${m.logId}` === msgKey);
@@ -6790,21 +6940,34 @@
     }
 
     const prevRaw = msg.reactedUsers || "";
-    if (emoji) rememberEmoji(emoji);
-    applyLocalReaction(msg, emoji);
+    const removed = applyLocalReaction(msg, emoji);
+    if (emoji && !removed) rememberEmoji(emoji);
     patchMessageReactionsInDOM(msg);
+
+    const dedupeKey = `${msg.messageId}|${String(emoji || "").trim()}`;
+    const prevPending = pendingSelfReactions.get(dedupeKey);
+    pendingSelfReactions.set(dedupeKey, {
+      count: (prevPending ? prevPending.count : 0) + 1,
+      ts: Date.now(),
+    });
 
     try {
       const res = await api().ReactToMessage({
         chatKey,
         messageId: msg.messageId,
         emoji,
+        remove: removed,
         date: normalizeDateStr(msg.date),
         table: msg.table || "",
         isRoom: Boolean(msg.isChatroom || msg.isGroupchat),
       });
-      showToast(res.detail || (emoji ? `Reacted ${emoji}` : "Removed reaction"), "success", 1800);
+      showToast(res.detail || (removed ? "Removed reaction" : `Reacted ${emoji}`), "success", 1800);
     } catch (err) {
+      const curPending = pendingSelfReactions.get(dedupeKey);
+      if (curPending) {
+        if (curPending.count <= 1) pendingSelfReactions.delete(dedupeKey);
+        else curPending.count--;
+      }
       msg.reactedUsers = prevRaw;
       patchMessageReactionsInDOM(msg);
       showToast(String(err).replace(/^Error:\s*/i, ""), "error", 4500);
@@ -6812,7 +6975,21 @@
   }
 
   // ================= COMMAND PALETTE =================
+  let paletteSearchTimer = null;
+  let paletteSearchSeq = 0;
+  let paletteServerState = { query: "", loading: false, results: [] };
+
+  function resetPaletteServerSearch() {
+    if (paletteSearchTimer) {
+      clearTimeout(paletteSearchTimer);
+      paletteSearchTimer = null;
+    }
+    paletteSearchSeq++;
+    paletteServerState = { query: "", loading: false, results: [] };
+  }
+
   function openPalette() {
+    resetPaletteServerSearch();
     $("paletteBackdrop").classList.remove("hidden");
     $("paletteInput").value = "";
     state.paletteIndex = 0;
@@ -6821,6 +6998,7 @@
   }
 
   function closePalette() {
+    resetPaletteServerSearch();
     $("paletteBackdrop").classList.add("hidden");
   }
 
@@ -6867,11 +7045,133 @@
     return out;
   }
 
+  function resolveServerHitConvo(h) {
+    if (h.room) {
+      const roomRaw = String(h.room).trim();
+      const roomLower = roomRaw.toLowerCase();
+      const cr = state.chatrooms.find(
+        (r) =>
+          String(r.key || "").toLowerCase() === roomLower ||
+          String(r.name || "").toLowerCase() === roomLower
+      );
+      return {
+        key: "room:" + (cr ? cr.key : roomRaw),
+        label: `#${cr ? cr.name : roomRaw}`,
+      };
+    }
+    const selfNames = new Set(
+      [state.status.selfName, state.auth.displayName, state.auth.username, state.auth.myJid]
+        .map((v) => String(v || "").trim().toLowerCase())
+        .filter(Boolean)
+    );
+    const fromStr = String(h.from || "").trim();
+    const toStr = String(h.to || "").trim();
+    const peer = selfNames.has(fromStr.toLowerCase()) ? (toStr || fromStr) : (fromStr || toStr);
+    const cleanPeer = peer.replace(/@[^@]+$/, "").trim();
+    const contact = state.contacts.find(
+      (c) =>
+        String(c.displayName || "").toLowerCase() === cleanPeer.toLowerCase() ||
+        String(c.jid || "").toLowerCase() === peer.toLowerCase()
+    );
+    const label = (contact && contact.displayName) || cleanPeer || "Direct message";
+    return {
+      key: "dm:" + label.toLowerCase(),
+      label,
+    };
+  }
+
+  async function jumpToServerSearchHit(it) {
+    if (!it) return;
+    if (it.msgId) {
+      const existing = state.messages.find((m) => m.messageId === it.msgId);
+      if (existing) {
+        selectConversation(messageConvoKey(existing), existing.messageId, `${existing.table}:${existing.logId}`);
+        return;
+      }
+    }
+    selectConversation(it.key);
+    const isoDate = normalizeDateStr(it.date);
+    if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return;
+    const targetTable = "M" + isoDate.slice(0, 4) + isoDate.slice(5, 7);
+    const hasMonthOnDisk = state.availableMonths.includes(targetTable);
+    let guard = 0;
+    while (
+      state.loadedMonths.length < state.availableMonths.length &&
+      guard < 24 &&
+      ((hasMonthOnDisk && !state.loadedMonths.includes(targetTable)) ||
+        (!hasMonthOnDisk && state.loadedMonths.length > 0 && state.loadedMonths[0] > targetTable))
+    ) {
+      guard++;
+      try {
+        const data = await api().LoadOlderMonth();
+        if (data) hydrate(data, false);
+        else break;
+      } catch (_) {
+        break;
+      }
+    }
+    if (it.msgId) {
+      const loaded = state.messages.find((m) => m.messageId === it.msgId);
+      if (loaded) {
+        setTimeout(() => jumpToMessage(loaded.messageId, `${loaded.table}:${loaded.logId}`), 40);
+        return;
+      }
+    }
+    await jumpToDate(isoDate);
+  }
+
   function renderPaletteResults(query) {
-    const parsed = parsePaletteQuery(String(query || ""));
+    const rawQuery = String(query || "");
+    const parsed = parsePaletteQuery(rawQuery);
     const q = parsed.text;
+    const shouldSearchServer = parsed.hasFilters || q.length >= 2;
+
+    if (rawQuery !== paletteServerState.query) {
+      if (paletteSearchTimer) {
+        clearTimeout(paletteSearchTimer);
+        paletteSearchTimer = null;
+      }
+      const seq = ++paletteSearchSeq;
+      if (shouldSearchServer && typeof api()?.SearchServerMessages === "function") {
+        paletteServerState = { query: rawQuery, loading: true, results: [] };
+        paletteSearchTimer = setTimeout(async () => {
+          paletteSearchTimer = null;
+          try {
+            const hits = await api().SearchServerMessages({
+              query: parsed.text,
+              from: parsed.from,
+              convo: parsed.inConvo,
+              hasFile: parsed.hasFile,
+              hasLink: parsed.hasLink,
+              before: parsed.before,
+              after: parsed.after,
+              limit: 20,
+            });
+            if (seq !== paletteSearchSeq) return;
+            paletteServerState = {
+              query: rawQuery,
+              loading: false,
+              results: Array.isArray(hits) ? hits : [],
+            };
+            if (!$("paletteBackdrop").classList.contains("hidden")) {
+              renderPaletteResults(rawQuery);
+            }
+          } catch (_) {
+            if (seq !== paletteSearchSeq) return;
+            paletteServerState = { query: rawQuery, loading: false, results: [] };
+            if (!$("paletteBackdrop").classList.contains("hidden")) {
+              renderPaletteResults(rawQuery);
+            }
+          }
+        }, 350);
+      } else {
+        paletteServerState = { query: rawQuery, loading: false, results: [] };
+      }
+    }
+
     const items = [];
     const convos = buildConversations();
+    const localMsgIds = new Set();
 
     if (!parsed.hasFilters) {
       const matchedConvos = convos
@@ -6910,7 +7210,7 @@
       }
     }
 
-    if (parsed.hasFilters || q.length >= 2) {
+    if (shouldSearchServer) {
       const limit = parsed.hasFilters ? 20 : 10;
       const matchedMsgs = [];
       for (let i = state.messages.length - 1; i >= 0 && matchedMsgs.length < limit; i--) {
@@ -6936,6 +7236,7 @@
           const inFile = (m.fileName || "").toLowerCase().includes(q);
           if (!inBody && !inFile) continue;
         }
+        if (m.messageId) localMsgIds.add(String(m.messageId).trim().toLowerCase());
         const preview = body.slice(0, 110) || (m.fileName ? `📎 ${m.fileName}` : "Attachment");
         matchedMsgs.push({
           type: "msg",
@@ -6950,13 +7251,44 @@
         items.push({ type: "group", label: "Messages" });
         items.push(...matchedMsgs);
       }
+
+      if (paletteServerState.query === rawQuery) {
+        if (paletteServerState.loading) {
+          items.push({ type: "group", label: "Server history" });
+          items.push({ type: "status", label: "Searching server history…" });
+        } else if (paletteServerState.results.length) {
+          const serverItems = [];
+          for (const h of paletteServerState.results) {
+            const mid = String(h.messageId || "").trim();
+            if (mid && localMsgIds.has(mid.toLowerCase())) continue;
+            const resolved = resolveServerHitConvo(h);
+            const dateStr = normalizeDateStr(h.date || h.dateTime || "");
+            const sender = String(h.from || "Unknown").replace(/@[^@]+$/, "").trim();
+            const snippet =
+              String(h.body || "").replace(/\s+/g, " ").trim().slice(0, 110) ||
+              (h.fileName ? `📎 ${h.fileName}` : h.isFile ? "Attachment" : "");
+            serverItems.push({
+              type: "server-msg",
+              key: resolved.key,
+              msgId: mid,
+              date: dateStr,
+              title: `${sender} in ${resolved.label}${dateStr ? ` · ${dateStr}` : ""}`,
+              sub: snippet,
+            });
+          }
+          if (serverItems.length) {
+            items.push({ type: "group", label: "Server history" });
+            items.push(...serverItems);
+          }
+        }
+      }
     }
 
-    const selectable = items.filter((it) => it.type !== "group");
+    const selectable = items.filter((it) => it.type !== "group" && it.type !== "status");
     state.paletteItems = selectable;
     if (state.paletteIndex >= selectable.length) state.paletteIndex = 0;
 
-    if (!selectable.length) {
+    if (!selectable.length && !paletteServerState.loading) {
       $("paletteResults").innerHTML = `<div class="sidebar-empty">No matches for "${esc(query)}"</div>`;
       return;
     }
@@ -6966,6 +7298,9 @@
       .map((it) => {
         if (it.type === "group") {
           return `<div class="palette-group-label">${esc(it.label)}</div>`;
+        }
+        if (it.type === "status") {
+          return `<div class="palette-server-status">${esc(it.label)}</div>`;
         }
         selIdx++;
         const active = selIdx === state.paletteIndex ? "selected" : "";
@@ -6987,6 +7322,8 @@
     closePalette();
     if (it.type === "msg") {
       selectConversation(it.key, it.msgId, it.msgKey);
+    } else if (it.type === "server-msg") {
+      jumpToServerSearchHit(it);
     } else {
       selectConversation(it.key);
     }
@@ -7393,6 +7730,65 @@
     if (saveBtn) saveBtn.disabled = !dirty;
   }
 
+  function setSecurityPassMsg(text, kind = "") {
+    const el = $("secPassMsg");
+    if (!el) return;
+    if (!text) {
+      el.textContent = "";
+      el.className = "sec-inline-msg hidden";
+      return;
+    }
+    el.textContent = text;
+    el.className = `sec-inline-msg ${kind}`.trim();
+  }
+
+  let sessionsLoading = false;
+  async function loadActiveSessions() {
+    const listEl = $("secSessionsList");
+    if (!listEl || sessionsLoading) return;
+    if (typeof api()?.ListMySessions !== "function") {
+      listEl.innerHTML = `<div class="sessions-empty">Session management is unavailable on this server.</div>`;
+      return;
+    }
+    sessionsLoading = true;
+    const refreshBtn = $("secRefreshSessionsBtn");
+    if (refreshBtn) refreshBtn.disabled = true;
+    if (!listEl.querySelector(".session-row")) {
+      listEl.innerHTML = `<div class="sessions-empty">Loading active sessions…</div>`;
+    }
+    try {
+      const sessions = await api().ListMySessions();
+      const rows = Array.isArray(sessions) ? sessions : [];
+      if (!rows.length) {
+        listEl.innerHTML = `<div class="sessions-empty">No active sessions found.</div>`;
+      } else {
+        listEl.innerHTML = rows
+          .map((s) => {
+            const resource = String(s.resource || "Outpost Client").trim();
+            const metaParts = [s.remote, s.connectedAt].filter(Boolean);
+            return `
+              <div class="session-row">
+                <div class="session-info">
+                  <div class="session-title-row">
+                    <span class="session-resource" title="${esc(resource)}">${esc(resource)}</span>
+                    ${s.current ? `<span class="session-current-pill">This device</span>` : ""}
+                  </div>
+                  <div class="session-meta">${esc(metaParts.join(" · ") || "Active session")}</div>
+                </div>
+                ${s.current ? "" : `<button type="button" class="btn-ghost session-revoke-btn" data-revoke-session="${esc(s.id)}">Sign out</button>`}
+              </div>`;
+          })
+          .join("");
+      }
+    } catch (err) {
+      const msg = String(err).replace(/^Error:\s*/i, "") || "Failed to load active sessions";
+      listEl.innerHTML = `<div class="sessions-empty">${esc(msg)}</div>`;
+    } finally {
+      sessionsLoading = false;
+      if (refreshBtn) refreshBtn.disabled = false;
+    }
+  }
+
   function openSettings(initialTab = "") {
     state.draftConfig = { ...state.config };
     syncSettingsUI(state.draftConfig);
@@ -7406,8 +7802,11 @@
       );
     }
     loadMyProfileForm();
+    setSecurityPassMsg("");
     $("settingsBackdrop").classList.remove("hidden");
     updateSettingsDirtyUI();
+    const activeTab = document.querySelector("#settingsNav .settings-nav-btn.active")?.dataset.stab;
+    if (activeTab === "security") loadActiveSessions();
   }
 
   function closeSettings(revert = true) {
@@ -8632,6 +9031,13 @@
       if (reactChip) {
         hideReactionPopover();
         sendReaction(reactChip.dataset.reactKey, reactChip.dataset.reactEmoji || "");
+        return;
+      }
+
+      const lpCard = e.target.closest("[data-link-preview-url]");
+      if (lpCard) {
+        const url = lpCard.dataset.linkPreviewUrl;
+        if (url) api()?.OpenExternalURL?.(url);
         return;
       }
 
@@ -9861,7 +10267,118 @@
       document.querySelectorAll(".settings-pane").forEach((p) =>
         p.classList.toggle("active", p.dataset.spane === tab)
       );
+      if (tab === "security") loadActiveSessions();
     };
+
+    const submitPasswordChange = async () => {
+      const curEl = $("secCurPass");
+      const newEl = $("secNewPass");
+      const confEl = $("secConfirmPass");
+      const btn = $("secUpdatePassBtn");
+      if (!curEl || !newEl || !confEl || !btn) return;
+      const cur = curEl.value;
+      const next = newEl.value;
+      const conf = confEl.value;
+
+      if (!cur) {
+        setSecurityPassMsg("Enter your current password.", "error");
+        curEl.focus();
+        return;
+      }
+      if (next.length < 8) {
+        setSecurityPassMsg("New password must be at least 8 characters.", "error");
+        newEl.focus();
+        return;
+      }
+      if (next !== conf) {
+        setSecurityPassMsg("New passwords do not match.", "error");
+        confEl.focus();
+        return;
+      }
+      if (typeof api()?.ChangeMyPassword !== "function") {
+        setSecurityPassMsg("Password change is unavailable.", "error");
+        return;
+      }
+
+      btn.disabled = true;
+      const origLabel = btn.textContent;
+      btn.textContent = "Updating…";
+      setSecurityPassMsg("");
+      try {
+        const res = await api().ChangeMyPassword(cur, next);
+        if (res && res.ok) {
+          curEl.value = "";
+          newEl.value = "";
+          confEl.value = "";
+          const msg = res.detail || "Password updated";
+          setSecurityPassMsg(msg, "success");
+          showToast(msg, "success", 2800);
+        } else {
+          const msg = (res && res.detail) || "Failed to update password";
+          setSecurityPassMsg(msg, "error");
+          showToast(msg, "error", 3600);
+        }
+      } catch (err) {
+        const msg = String(err).replace(/^Error:\s*/i, "") || "Failed to update password";
+        setSecurityPassMsg(msg, "error");
+        showToast(msg, "error", 3600);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = origLabel;
+      }
+    };
+
+    if ($("secUpdatePassBtn")) $("secUpdatePassBtn").onclick = submitPasswordChange;
+    if ($("secConfirmPass")) {
+      $("secConfirmPass").addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          submitPasswordChange();
+        }
+      });
+    }
+    if ($("secRefreshSessionsBtn")) $("secRefreshSessionsBtn").onclick = () => loadActiveSessions();
+    if ($("secSessionsList")) {
+      $("secSessionsList").onclick = async (e) => {
+        const btn = e.target.closest("[data-revoke-session]");
+        if (!btn) return;
+        const sid = btn.dataset.revokeSession;
+        if (!sid || typeof api()?.RevokeMySession !== "function") return;
+        btn.disabled = true;
+        btn.textContent = "Signing out…";
+        try {
+          const res = await api().RevokeMySession(sid);
+          if (res && res.ok) {
+            showToast(res.detail || "Session signed out", "success", 2200);
+            await loadActiveSessions();
+          } else {
+            showToast((res && res.detail) || "Failed to revoke session", "error", 3400);
+            btn.disabled = false;
+            btn.textContent = "Sign out";
+          }
+        } catch (err) {
+          showToast(String(err).replace(/^Error:\s*/i, "") || "Failed to revoke session", "error", 3400);
+          btn.disabled = false;
+          btn.textContent = "Sign out";
+        }
+      };
+    }
+
+    $("timeline").addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      const lpCard = e.target.closest("[data-link-preview-url]");
+      if (!lpCard) return;
+      e.preventDefault();
+      const url = lpCard.dataset.linkPreviewUrl;
+      if (url) api()?.OpenExternalURL?.(url);
+    });
+
+    $("timeline").addEventListener("error", (e) => {
+      const img = e.target;
+      if (img && img.tagName === "IMG" && img.parentElement?.classList.contains("link-preview-thumb")) {
+        img.parentElement.remove();
+      }
+    }, true);
 
     const THEME_DEFAULT_ACCENTS = {
       ember: "#e06738",
@@ -10672,16 +11189,46 @@
       if (!ev || !ev.messageId) return;
       const msg = state.messages.find((m) => m.messageId === ev.messageId);
       if (!msg) return;
+      if (typeof ev.reactedUsers === "string") {
+        msg.reactedUsers = ev.reactedUsers;
+        patchMessageReactionsInDOM(msg);
+        return;
+      }
       const reactor = (ev.reactor || "").trim();
-      const entries = String(msg.reactedUsers || "")
+      const reactorLower = reactor.toLowerCase();
+      const emoji = String(ev.emoji || "").trim();
+      const selfLower = (state.status.selfName || state.auth.displayName || state.auth.username || "").trim().toLowerCase();
+      const dedupeKey = `${ev.messageId}|${emoji}`;
+      const pending = pendingSelfReactions.get(dedupeKey);
+      if (pending && selfLower && reactorLower === selfLower && Date.now() - pending.ts < 3000) {
+        if (pending.count <= 1) pendingSelfReactions.delete(dedupeKey);
+        else pending.count--;
+        return;
+      }
+      const rawEntries = String(msg.reactedUsers || "")
         .split(";")
         .map((s) => s.trim())
-        .filter(Boolean)
-        .filter((e) => (e.split("||")[0] || "").trim().toLowerCase() !== reactor.toLowerCase());
-      if (ev.emoji) {
-        entries.push(`${reactor}||${ev.emoji}||${formatLocalTimestamp(new Date())}`);
+        .filter(Boolean);
+
+      let nextEntries;
+      if (!emoji) {
+        nextEntries = rawEntries.filter((e) => (e.split("||")[0] || "").trim().toLowerCase() !== reactorLower);
+      } else {
+        let existed = false;
+        nextEntries = [];
+        for (const e of rawEntries) {
+          const parts = e.split("||");
+          if ((parts[0] || "").trim().toLowerCase() === reactorLower && (parts[1] || "").trim() === emoji) {
+            existed = true;
+            continue;
+          }
+          nextEntries.push(e);
+        }
+        if (!existed) {
+          nextEntries.push(`${reactor}||${emoji}||${formatLocalTimestamp(new Date())}`);
+        }
       }
-      msg.reactedUsers = entries.join(";");
+      msg.reactedUsers = nextEntries.join(";");
       patchMessageReactionsInDOM(msg);
     });
 

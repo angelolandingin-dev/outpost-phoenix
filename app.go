@@ -100,6 +100,9 @@ type App struct {
 	backlogSyncStarted string
 	allowedPathsMu     sync.RWMutex
 	allowedPaths       map[string]struct{}
+	unfurlMu           sync.Mutex
+	unfurlCache        map[string]LinkPreview
+	unfurlCacheOrder   []string
 }
 
 type QueuedMessage struct {
@@ -1536,6 +1539,42 @@ func insertMessageChronologically(msgs []Message, msg Message) []Message {
 	return msgs
 }
 
+func applyReactionEntry(existing, reactor, emoji, ts string) string {
+	entries := strings.Split(existing, ";")
+	kept := make([]string, 0, len(entries)+1)
+	if emoji == "" {
+		for _, e := range entries {
+			e = strings.TrimSpace(e)
+			if e == "" {
+				continue
+			}
+			parts := strings.Split(e, "||")
+			if len(parts) >= 2 && strings.EqualFold(strings.TrimSpace(parts[0]), reactor) {
+				continue
+			}
+			kept = append(kept, e)
+		}
+		return strings.Join(kept, ";")
+	}
+	removed := false
+	for _, e := range entries {
+		e = strings.TrimSpace(e)
+		if e == "" {
+			continue
+		}
+		parts := strings.Split(e, "||")
+		if len(parts) >= 2 && strings.EqualFold(strings.TrimSpace(parts[0]), reactor) && parts[1] == emoji {
+			removed = true
+			continue
+		}
+		kept = append(kept, e)
+	}
+	if !removed {
+		kept = append(kept, fmt.Sprintf("%s||%s||%s", reactor, emoji, ts))
+	}
+	return strings.Join(kept, ";")
+}
+
 func (a *App) handleXMPPReaction(ev XMPPReactionEvent) {
 	a.mu.Lock()
 	reactor := jidLocalPart(ev.FromJID)
@@ -1594,23 +1633,7 @@ func (a *App) handleXMPPReaction(ev XMPPReactionEvent) {
 	nowTS := time.Now().Format("2006-01-02 15:04:05")
 	for i := len(a.messages) - 1; i >= 0; i-- {
 		if a.messages[i].MessageID == ev.MessageID {
-			entries := strings.Split(a.messages[i].ReactedUsers, ";")
-			kept := make([]string, 0, len(entries)+1)
-			for _, e := range entries {
-				e = strings.TrimSpace(e)
-				if e == "" {
-					continue
-				}
-				parts := strings.Split(e, "||")
-				if len(parts) >= 2 && strings.EqualFold(strings.TrimSpace(parts[0]), reactor) {
-					continue
-				}
-				kept = append(kept, e)
-			}
-			if ev.Emoji != "" {
-				kept = append(kept, fmt.Sprintf("%s||%s||%s", reactor, ev.Emoji, nowTS))
-			}
-			a.messages[i].ReactedUsers = strings.Join(kept, ";")
+			a.messages[i].ReactedUsers = applyReactionEntry(a.messages[i].ReactedUsers, reactor, ev.Emoji, nowTS)
 			profDir := a.profileDir
 			username := a.auth.Username
 			tbl := a.messages[i].Table
@@ -5377,23 +5400,7 @@ func (a *App) ReactToMessage(req ReactRequest) (SendResult, error) {
 	var persistFound bool
 	for i := len(a.messages) - 1; i >= 0; i-- {
 		if a.messages[i].MessageID == req.MessageID {
-			entries := strings.Split(a.messages[i].ReactedUsers, ";")
-			kept := make([]string, 0, len(entries)+1)
-			for _, e := range entries {
-				e = strings.TrimSpace(e)
-				if e == "" {
-					continue
-				}
-				parts := strings.Split(e, "||")
-				if len(parts) >= 2 && strings.EqualFold(strings.TrimSpace(parts[0]), reactor) {
-					continue
-				}
-				kept = append(kept, e)
-			}
-			if req.Emoji != "" {
-				kept = append(kept, fmt.Sprintf("%s||%s||%s", reactor, req.Emoji, nowTS))
-			}
-			a.messages[i].ReactedUsers = strings.Join(kept, ";")
+			a.messages[i].ReactedUsers = applyReactionEntry(a.messages[i].ReactedUsers, reactor, req.Emoji, nowTS)
 			persistProfDir = a.profileDir
 			persistUser = a.auth.Username
 			persistTbl = a.messages[i].Table
@@ -6267,4 +6274,119 @@ func (a *App) QuitApp() {
 	if a.ctx != nil {
 		runtime.Quit(a.ctx)
 	}
+}
+
+const maxUnfurlCacheEntries = 256
+
+func (a *App) SearchServerMessages(req ServerSearchRequest) ([]ServerSearchItem, error) {
+	var results []ServerSearchItem
+	if err := a.withXMPPRetry(6*time.Second, func(client *XMPPClient) error {
+		var err error
+		results, err = client.SearchMessages(req)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	if results == nil {
+		results = []ServerSearchItem{}
+	}
+	return results, nil
+}
+
+func (a *App) UnfurlURL(rawURL string) (LinkPreview, error) {
+	u := strings.TrimSpace(rawURL)
+	if u == "" {
+		return LinkPreview{}, fmt.Errorf("empty URL")
+	}
+	a.unfurlMu.Lock()
+	if a.unfurlCache != nil {
+		if cached, ok := a.unfurlCache[u]; ok {
+			a.unfurlMu.Unlock()
+			return cached, nil
+		}
+	}
+	a.unfurlMu.Unlock()
+
+	var preview LinkPreview
+	err := a.withXMPPRetry(6*time.Second, func(client *XMPPClient) error {
+		var ferr error
+		preview, ferr = client.UnfurlURL(u)
+		return ferr
+	})
+	if err != nil {
+		return LinkPreview{}, err
+	}
+
+	a.unfurlMu.Lock()
+	if a.unfurlCache == nil {
+		a.unfurlCache = make(map[string]LinkPreview)
+	}
+	if _, exists := a.unfurlCache[u]; !exists {
+		if len(a.unfurlCacheOrder) >= maxUnfurlCacheEntries {
+			evict := a.unfurlCacheOrder[0]
+			a.unfurlCacheOrder = a.unfurlCacheOrder[1:]
+			delete(a.unfurlCache, evict)
+		}
+		a.unfurlCacheOrder = append(a.unfurlCacheOrder, u)
+	}
+	a.unfurlCache[u] = preview
+	a.unfurlMu.Unlock()
+	return preview, nil
+}
+
+func (a *App) ChangeMyPassword(currentPassword, newPassword string) (SendResult, error) {
+	if currentPassword == "" || newPassword == "" {
+		err := fmt.Errorf("current and new passwords are required")
+		return SendResult{OK: false, Detail: err.Error()}, err
+	}
+	if err := a.withXMPPRetry(6*time.Second, func(client *XMPPClient) error {
+		return client.ChangePassword(currentPassword, newPassword)
+	}); err != nil {
+		return SendResult{OK: false, Detail: err.Error()}, err
+	}
+	a.mu.Lock()
+	a.lastPassword = newPassword
+	var cfgToSave AppConfig
+	var profDir string
+	shouldSave := false
+	if a.config.RememberLogin {
+		a.config.SavedPassword = newPassword
+		cfgToSave = a.config
+		profDir = a.profileDir
+		shouldSave = true
+	}
+	a.mu.Unlock()
+	if shouldSave {
+		_ = saveConfigWithProfile(cfgToSave, profDir)
+	}
+	return SendResult{OK: true, Detail: "Password updated", Method: "xmpp"}, nil
+}
+
+func (a *App) ListMySessions() ([]ActiveSession, error) {
+	var sessions []ActiveSession
+	if err := a.withXMPPRetry(6*time.Second, func(client *XMPPClient) error {
+		var err error
+		sessions, err = client.ListSessions()
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	if sessions == nil {
+		sessions = []ActiveSession{}
+	}
+	return sessions, nil
+}
+
+func (a *App) RevokeMySession(sessionID string) (SendResult, error) {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		err := fmt.Errorf("missing session ID")
+		return SendResult{OK: false, Detail: err.Error()}, err
+	}
+	if err := a.withXMPPRetry(6*time.Second, func(client *XMPPClient) error {
+		return client.RevokeSession(sid)
+	}); err != nil {
+		return SendResult{OK: false, Detail: err.Error()}, err
+	}
+	return SendResult{OK: true, Detail: "Session revoked", Method: "xmpp"}, nil
 }
