@@ -15,7 +15,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 
 	xdraw "golang.org/x/image/draw"
 	_ "image/gif"
@@ -959,43 +958,11 @@ func copyFileShared(src, dst string) error {
 	return out.Close()
 }
 
-func withDBSnapshot(srcPath, tag string, fn func(*sql.DB) error) error {
-	snapDir, err := os.MkdirTemp("", "outpost-snap-"+tag+"-*")
-	if err != nil {
+func withDBReadOnly(dbPath string, fn func(*sql.DB) error) error {
+	if _, err := os.Stat(dbPath); err != nil {
 		return err
 	}
-	defer os.RemoveAll(snapDir)
-	dstPath := filepath.Join(snapDir, tag+".db3")
-
-	// Serialize snapshot copy against our own SQLite writers so -wal/-shm are
-	// never copied mid-commit.
-	var copyMu *sync.Mutex
-	base := strings.ToLower(filepath.Base(srcPath))
-	switch {
-	case tag == "log" || base == "omlog.db3":
-		copyMu = &omLogWriteMu
-	case tag == "main" || base == "om.db3":
-		copyMu = &omDBWriteMu
-	}
-	if copyMu != nil {
-		copyMu.Lock()
-	}
-	copyErr := copyFileShared(srcPath, dstPath)
-	if copyErr == nil {
-		for _, suffix := range []string{"-wal", "-shm"} {
-			if _, err := os.Stat(srcPath + suffix); err == nil {
-				_ = copyFileShared(srcPath+suffix, dstPath+suffix)
-			}
-		}
-	}
-	if copyMu != nil {
-		copyMu.Unlock()
-	}
-	if copyErr != nil {
-		return copyErr
-	}
-
-	db, err := sql.Open("sqlite", dstPath+"?_pragma=busy_timeout(5000)")
+	db, err := sql.Open("sqlite", dbPath+"?_pragma=query_only(1)&_pragma=busy_timeout(5000)")
 	if err != nil {
 		return err
 	}
@@ -1021,7 +988,7 @@ func loadMetadataSnapshot(profileDir string) (*MetadataCache, error) {
 		return cache, err
 	}
 
-	err := withDBSnapshot(mainDB, "main", func(db *sql.DB) error {
+	err := withDBReadOnly(mainDB, func(db *sql.DB) error {
 		// 0. User profile photo keys (om_user_photo)
 		if pRows, pErr := db.Query(`
 			SELECT COALESCE(server_user_id, 0), CAST(COALESCE(photo_key, '') AS TEXT)
@@ -1823,7 +1790,7 @@ func fetchMonthsMessages(profileDir string, meta *MetadataCache, monthCount int)
 	var loadedTables []string
 	var messages []Message
 
-	err := withDBSnapshot(logDB, "log", func(db *sql.DB) error {
+	err := withDBReadOnly(logDB, func(db *sql.DB) error {
 		tables, err := listMonthTablesDesc(db)
 		if err != nil {
 			return err
@@ -1938,66 +1905,4 @@ func dedupeOMLogFileRows(msgs []Message) []Message {
 		out = append(out, m)
 	}
 	return out
-}
-
-func fetchNewMessages(profileDir, currentTable string, lastLogID int64, meta *MetadataCache) (string, []Message, error) {
-	logDB := filepath.Join(profileDir, "Log", "OMLog.db3")
-	var activeTable string
-	var messages []Message
-
-	err := withDBSnapshot(logDB, "log", func(db *sql.DB) error {
-		tables, err := listMonthTablesDesc(db)
-		if err != nil {
-			return err
-		}
-		if len(tables) == 0 {
-			return nil
-		}
-		activeTable = tables[0]
-
-		cursor := lastLogID
-		if activeTable != currentTable {
-			cursor = 0
-		}
-
-		var starredIDs map[string]bool
-		if meta != nil {
-			starredIDs = meta.StarredMsgIDs
-		}
-
-		colsSQL := buildSelectMessageCols(db, activeTable)
-		query := fmt.Sprintf(`SELECT %s FROM "%s" WHERE log_id > ? ORDER BY log_id ASC`, colsSQL, activeTable)
-		rows, err := db.Query(query, cursor)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-
-		list, err := scanMessagesRaw(rows, activeTable, starredIDs)
-		if err != nil {
-			return err
-		}
-		selfName := ""
-		if meta != nil {
-			selfName = meta.SelfName
-		}
-		for i := range list {
-			resolveMessageIdentity(&list[i], meta, selfName)
-		}
-		messages = list
-		return nil
-	})
-	return activeTable, messages, err
-}
-
-func fileFingerprint(profileDir string) string {
-	logDB := filepath.Join(profileDir, "Log", "OMLog.db3")
-	var b strings.Builder
-	for _, suffix := range []string{"", "-wal"} {
-		info, err := os.Stat(logDB + suffix)
-		if err == nil {
-			fmt.Fprintf(&b, "%s:%d:%d|", suffix, info.Size(), info.ModTime().UnixNano())
-		}
-	}
-	return b.String()
 }

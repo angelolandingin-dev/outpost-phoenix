@@ -461,11 +461,27 @@ func ensureOMLogMonthTable(db *sql.DB, table string) error {
 			is_acknowledgement Boolean, is_acknowledged Boolean, acknowledged_users TEXT,
 			file_description TEXT, is_viewed_acknowledge Boolean, is_html Boolean,
 			seen_date DATETIME, remoteserver_id INTEGER, reacted_users TEXT,
-			is_multiple_ans Boolean, voted_users TEXT, priority NVARCHAR(5),
-			CONSTRAINT [%s_userid_messageid_date] UNIQUE([user_id], [message_id], [created_date]) ON CONFLICT REPLACE
+			is_multiple_ans Boolean, voted_users TEXT, priority NVARCHAR(5)
 		)
-	`, table, table)
-	_, err := db.Exec(ddl)
+	`, table)
+	if _, err := db.Exec(ddl); err != nil {
+		return err
+	}
+	_, _ = db.Exec(fmt.Sprintf(`
+		DELETE FROM "%s"
+		WHERE COALESCE(message_id, '') != ''
+		  AND log_id NOT IN (
+			SELECT MAX(log_id)
+			FROM "%s"
+			WHERE COALESCE(message_id, '') != ''
+			GROUP BY lower(message_id)
+		  )
+	`, table, table))
+	_, err := db.Exec(fmt.Sprintf(`
+		CREATE UNIQUE INDEX IF NOT EXISTS "idx_%s_msgid"
+		ON "%s"(message_id COLLATE NOCASE)
+		WHERE COALESCE(message_id, '') != ''
+	`, table, table))
 	return err
 }
 
@@ -579,9 +595,13 @@ func upsertOMLogMessage(profileDir, username string, msg Message) {
 
 		if msgID != "" && avail["message_id"] {
 			var exists int
-			if err := db.QueryRow(fmt.Sprintf(`SELECT 1 FROM "%s" WHERE message_id = ? LIMIT 1`, table), msgID).Scan(&exists); err == nil {
+			if err := db.QueryRow(fmt.Sprintf(`SELECT 1 FROM "%s" WHERE message_id = ? COLLATE NOCASE LIMIT 1`, table), msgID).Scan(&exists); err == nil {
 				var sets []string
 				var vals []any
+				if avail["user_id"] && msg.UserID > 0 {
+					sets = append(sets, `"user_id" = ?`)
+					vals = append(vals, msg.UserID)
+				}
 				if avail["is_delivered"] && msg.IsDelivered {
 					sets = append(sets, `"is_delivered" = 1`)
 				}
@@ -631,7 +651,7 @@ func upsertOMLogMessage(profileDir, username string, msg Message) {
 				}
 				if len(sets) > 0 {
 					vals = append(vals, msgID)
-					_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET %s WHERE message_id = ?`, table, strings.Join(sets, ", ")), vals...)
+					_, _ = db.Exec(fmt.Sprintf(`UPDATE "%s" SET %s WHERE message_id = ? COLLATE NOCASE`, table, strings.Join(sets, ", ")), vals...)
 				}
 				return
 			}
@@ -649,18 +669,8 @@ func upsertOMLogMessage(profileDir, username string, msg Message) {
 		if msg.IsFile && msgText == "" {
 			msgText = msg.FileName
 		}
-		// Output Messenger writes '1900-01-01 00:00:00' for unknown read/seen dates
-		// (UserLog defaults) and its recents query dereferences MessageReadDate
-		// with .Value; NULL or '' there empties the whole Recent tab.
-		const unknownDate = "1900-01-01 00:00:00"
-		seenVal := any(unknownDate)
-		if seen != "" {
-			seenVal = seen
-		}
-		readDateVal := any(unknownDate)
-		if readDate != "" {
-			readDateVal = readDate
-		}
+		seenVal := any(seen)
+		readDateVal := any(readDate)
 		candidates := []struct {
 			col string
 			val any
@@ -969,27 +979,54 @@ func repairOMLogCompatibility(profileDir, username string, usersByName map[strin
 	}
 }
 
-// deleteOMLogRoomMessages purges all local OMLog.db3 entries for a deleted group chat across recent month tables.
+// deleteOMLogRoomMessages purges all local OMLog.db3 entries for a deleted group chat across existing month tables.
 func deleteOMLogRoomMessages(profileDir, username, roomKey string) {
 	rk := strings.ToLower(bareJID(strings.TrimSpace(roomKey)))
-	if strings.TrimSpace(profileDir) == "" || rk == "" {
+	prof := strings.TrimSpace(profileDir)
+	if prof == "" || rk == "" {
 		return
 	}
 	omLogWriteMu.Lock()
 	defer omLogWriteMu.Unlock()
 
-	now := time.Now()
-	for i := 0; i < 6; i++ {
-		tbl := "M" + now.AddDate(0, -i, 0).Format("200601")
-		withOMLogWritable(profileDir, username, tbl, func(db *sql.DB, avail map[string]bool, _ string) {
-			if avail["groupchat_key"] {
-				_, _ = db.Exec(fmt.Sprintf(`DELETE FROM "%s" WHERE lower(COALESCE(groupchat_key, '')) = ?`, tbl), rk)
+	logPath := filepath.Clean(filepath.Join(prof, "Log", "OMLog.db3"))
+	if _, err := os.Stat(logPath); err != nil {
+		return
+	}
+
+	var db *sql.DB
+	if isPooledDBPath(logPath) {
+		if omLogConn != nil && strings.EqualFold(omLogConnPath, logPath) {
+			db = omLogConn
+		} else {
+			if omLogConn != nil {
+				_ = omLogConn.Close()
+				omLogConn = nil
+				omLogConnPath = ""
 			}
-			if i == 0 {
-				_, _ = db.Exec(`DELETE FROM om_groupchat WHERE lower(COALESCE(groupchat_key, '')) = ? OR lower(COALESCE(groupchat_new_key, '')) = ?`, rk, rk)
-				_, _ = db.Exec(`DELETE FROM om_groupchat_user WHERE lower(COALESCE(groupchat_key, '')) = ? OR lower(COALESCE(groupchat_new_key, '')) = ?`, rk, rk)
+			var err error
+			db, err = openSQLiteDirect(logPath)
+			if err != nil {
+				return
 			}
-		})
+			omLogConn = db
+			omLogConnPath = logPath
+		}
+	} else {
+		var err error
+		db, err = openSQLiteDirect(logPath)
+		if err != nil {
+			return
+		}
+		defer db.Close()
+	}
+
+	tables, err := listMonthTablesDesc(db)
+	if err != nil {
+		return
+	}
+	for _, tbl := range tables {
+		_, _ = db.Exec(fmt.Sprintf(`DELETE FROM "%s" WHERE lower(COALESCE(groupchat_key, '')) = ?`, tbl), rk)
 	}
 }
 

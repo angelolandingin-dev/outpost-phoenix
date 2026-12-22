@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -980,23 +981,6 @@ func (a *App) loginInternal(host string, port int, username, password string, re
 	// Drain offline/backlog pages immediately after connect without a 2-second delay.
 	go func() {
 		_ = a.SyncBacklog(30)
-	}()
-	go func() {
-		time.Sleep(2 * time.Second)
-		a.mu.RLock()
-		prof := a.profileDir
-		user := a.auth.Username
-		nameMap := make(map[string]int64)
-		if a.meta != nil {
-			for k, c := range a.meta.UsersByName {
-				if c.ServerUserID > 0 {
-					nameMap[k] = c.ServerUserID
-				}
-			}
-		}
-		a.mu.RUnlock()
-		repairProfileSmallThumbs()
-		repairOMLogCompatibility(prof, user, nameMap)
 	}()
 
 	return a.GetBootstrap(), nil
@@ -6013,6 +5997,19 @@ type exportedConversationJSON struct {
 	Messages   []exportedConversationMessage `json:"messages"`
 }
 
+var exportEntityReplacer = strings.NewReplacer(
+	"&lt;", "<",
+	"&gt;", ">",
+	"&amp;", "&",
+)
+
+func unescapeExportBody(s string) string {
+	if !strings.Contains(s, "&") {
+		return s
+	}
+	return exportEntityReplacer.Replace(s)
+}
+
 func formatConversationExport(title, format string, msgs []Message) ([]byte, error) {
 	cleanTitle := strings.TrimSpace(title)
 	if cleanTitle == "" {
@@ -6066,7 +6063,7 @@ func formatConversationExport(title, format string, msgs []Message) ([]byte, err
 					parts = append(parts, "[File]")
 				}
 			}
-			if body := strings.TrimSpace(m.Message); body != "" {
+			if body := strings.TrimSpace(unescapeExportBody(m.Message)); body != "" {
 				parts = append(parts, body)
 			}
 			b.WriteString(strings.Join(parts, " "))
@@ -6090,7 +6087,7 @@ func formatConversationExport(title, format string, msgs []Message) ([]byte, err
 				IsOutgoing:     m.IsOutgoing,
 				MessageID:      m.MessageID,
 				ReplyMessageID: m.ReplyMessageID,
-				Message:        m.Message,
+				Message:        unescapeExportBody(m.Message),
 				IsFile:         m.IsFile,
 				FileName:       m.FileName,
 				IsEdit:         m.IsEdit,
@@ -6098,11 +6095,14 @@ func formatConversationExport(title, format string, msgs []Message) ([]byte, err
 				ReactedUsers:   m.ReactedUsers,
 			})
 		}
-		raw, err := json.MarshalIndent(out, "", "  ")
-		if err != nil {
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(out); err != nil {
 			return nil, err
 		}
-		return append(raw, '\n'), nil
+		return buf.Bytes(), nil
 
 	default:
 		return nil, fmt.Errorf("unsupported export format %q", format)
