@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -155,10 +156,110 @@ type releaseCacheEntry struct {
 var (
 	updateCacheMu sync.Mutex
 	releaseCache  = map[bool]releaseCacheEntry{}
+	githubAPIBase = "https://api.github.com"
+	githubWebBase = "https://github.com"
 )
 
+type githubAtomFeed struct {
+	Entries []githubAtomEntry `xml:"entry"`
+}
+
+type githubAtomEntry struct {
+	ID      string           `xml:"id"`
+	Updated string           `xml:"updated"`
+	Links   []githubAtomLink `xml:"link"`
+}
+
+type githubAtomLink struct {
+	Href string `xml:"href,attr"`
+}
+
+func extractTagFromAtomEntry(e githubAtomEntry) string {
+	const marker = "/releases/tag/"
+	for _, l := range e.Links {
+		if idx := strings.Index(l.Href, marker); idx != -1 {
+			tag := strings.TrimSpace(l.Href[idx+len(marker):])
+			if q := strings.IndexAny(tag, "?#/"); q != -1 {
+				tag = tag[:q]
+			}
+			if tag != "" {
+				return tag
+			}
+		}
+	}
+	if idx := strings.LastIndex(e.ID, "/"); idx != -1 {
+		return strings.TrimSpace(e.ID[idx+1:])
+	}
+	return ""
+}
+
+func fetchLatestReleaseViaAtom(info UpdateInfo, includePrereleases bool) (UpdateInfo, bool) {
+	atomURL := fmt.Sprintf("%s/%s/%s/releases.atom", strings.TrimRight(githubWebBase, "/"), RepoOwner, RepoName)
+	req, err := http.NewRequest(http.MethodGet, atomURL, nil)
+	if err != nil {
+		return info, false
+	}
+	req.Header.Set("Accept", "application/atom+xml, application/xml")
+	req.Header.Set("User-Agent", fmt.Sprintf("OutpostPhoenix/%s", AppVersion))
+	client := &http.Client{Timeout: 12 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return info, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return info, false
+	}
+	var feed githubAtomFeed
+	if err := xml.NewDecoder(io.LimitReader(resp.Body, 512*1024)).Decode(&feed); err != nil {
+		return info, false
+	}
+
+	var bestTag, bestUpdated string
+	for _, entry := range feed.Entries {
+		tag := extractTagFromAtomEntry(entry)
+		if tag == "" {
+			continue
+		}
+		if bestTag == "" || isNewerVersion(strings.TrimPrefix(tag, "v"), strings.TrimPrefix(bestTag, "v")) {
+			bestTag = tag
+			bestUpdated = strings.TrimSpace(entry.Updated)
+		}
+	}
+	if bestTag == "" {
+		return info, false
+	}
+
+	ver := strings.TrimPrefix(bestTag, "v")
+	webBase := strings.TrimRight(githubWebBase, "/")
+	info.LatestVersion = ver
+	info.IsPrerelease = strings.Contains(ver, "-")
+	info.PublishedAt = bestUpdated
+	info.ReleaseURL = fmt.Sprintf("%s/%s/%s/releases/tag/%s", webBase, RepoOwner, RepoName, bestTag)
+	info.DownloadURL = fmt.Sprintf("%s/%s/%s/releases/download/%s/Outpost-Phoenix-windows-amd64.exe", webBase, RepoOwner, RepoName, bestTag)
+	info.AssetName = "Outpost-Phoenix-windows-amd64.exe"
+	info.HasUpdate = shouldOfferRelease(ver, info.CurrentVersion, includePrereleases, info.IsPrerelease)
+	info.Error = ""
+	if info.HasUpdate {
+		info.ReleaseNotes = fmt.Sprintf("Outpost Phoenix **%s** is available. Click **Download & Restart** to update, or **View on GitHub** for full release notes.", bestTag)
+	} else {
+		info.ReleaseNotes = fmt.Sprintf("You are running the latest release (**%s**).", bestTag)
+	}
+	return info, true
+}
+
+func fetchLatestReleaseViaWebFallback(info UpdateInfo, includePrereleases bool) (UpdateInfo, bool) {
+	// GitHub's /releases/latest redirect only ever targets the latest stable release,
+	// so pre-release checks must read releases.atom instead of silently reporting stable.
+	if includePrereleases {
+		return fetchLatestReleaseViaAtom(info, true)
+	}
+	return fetchLatestReleaseViaRedirect(info, false)
+}
+
 func fetchLatestReleaseViaRedirect(info UpdateInfo, includePrereleases bool) (UpdateInfo, bool) {
-	webURL := fmt.Sprintf("https://github.com/%s/%s/releases/latest", RepoOwner, RepoName)
+	webBase := strings.TrimRight(githubWebBase, "/")
+	webURL := fmt.Sprintf("%s/%s/%s/releases/latest", webBase, RepoOwner, RepoName)
 	req, err := http.NewRequest(http.MethodHead, webURL, nil)
 	if err != nil {
 		return info, false
@@ -193,8 +294,8 @@ func fetchLatestReleaseViaRedirect(info UpdateInfo, includePrereleases bool) (Up
 	}
 	ver := strings.TrimPrefix(tag, "v")
 	info.LatestVersion = ver
-	info.ReleaseURL = fmt.Sprintf("https://github.com/%s/%s/releases/tag/%s", RepoOwner, RepoName, tag)
-	info.DownloadURL = fmt.Sprintf("https://github.com/%s/%s/releases/download/%s/Outpost-Phoenix-windows-amd64.exe", RepoOwner, RepoName, tag)
+	info.ReleaseURL = fmt.Sprintf("%s/%s/%s/releases/tag/%s", webBase, RepoOwner, RepoName, tag)
+	info.DownloadURL = fmt.Sprintf("%s/%s/%s/releases/download/%s/Outpost-Phoenix-windows-amd64.exe", webBase, RepoOwner, RepoName, tag)
 	info.AssetName = "Outpost-Phoenix-windows-amd64.exe"
 	// The redirect target is always the latest stable release.
 	info.HasUpdate = shouldOfferRelease(ver, info.CurrentVersion, includePrereleases, false)
@@ -250,9 +351,10 @@ func fetchLatestReleaseInfo(includePrereleases bool) UpdateInfo {
 	cached := releaseCache[includePrereleases]
 	updateCacheMu.Unlock()
 
-	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/%s/releases/latest", RepoOwner, RepoName)
+	apiBase := strings.TrimRight(githubAPIBase, "/")
+	apiURL := fmt.Sprintf("%s/repos/%s/%s/releases/latest", apiBase, RepoOwner, RepoName)
 	if includePrereleases {
-		apiURL = fmt.Sprintf("https://api.github.com/repos/%s/%s/releases?per_page=20", RepoOwner, RepoName)
+		apiURL = fmt.Sprintf("%s/repos/%s/%s/releases?per_page=20", apiBase, RepoOwner, RepoName)
 	}
 	req, err := http.NewRequest(http.MethodGet, apiURL, nil)
 	if err != nil {
@@ -268,7 +370,7 @@ func fetchLatestReleaseInfo(includePrereleases bool) UpdateInfo {
 	client := &http.Client{Timeout: 15 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		if fallback, ok := fetchLatestReleaseViaRedirect(info, includePrereleases); ok {
+		if fallback, ok := fetchLatestReleaseViaWebFallback(info, includePrereleases); ok {
 			return fallback
 		}
 		info.Error = fmt.Sprintf("update check failed: %v", err)
@@ -289,7 +391,7 @@ func fetchLatestReleaseInfo(includePrereleases bool) UpdateInfo {
 		return info
 	}
 	if resp.StatusCode != http.StatusOK {
-		if fallback, ok := fetchLatestReleaseViaRedirect(info, includePrereleases); ok {
+		if fallback, ok := fetchLatestReleaseViaWebFallback(info, includePrereleases); ok {
 			return fallback
 		}
 		info.Error = fmt.Sprintf("GitHub API returned status %d", resp.StatusCode)
@@ -300,7 +402,7 @@ func fetchLatestReleaseInfo(includePrereleases bool) UpdateInfo {
 	if includePrereleases {
 		var rels []githubRelease
 		if err := json.NewDecoder(resp.Body).Decode(&rels); err != nil {
-			if fallback, ok := fetchLatestReleaseViaRedirect(info, includePrereleases); ok {
+			if fallback, ok := fetchLatestReleaseViaWebFallback(info, includePrereleases); ok {
 				return fallback
 			}
 			info.Error = fmt.Sprintf("failed to decode releases: %v", err)
@@ -322,7 +424,7 @@ func fetchLatestReleaseInfo(includePrereleases bool) UpdateInfo {
 		}
 	} else {
 		if err := json.NewDecoder(resp.Body).Decode(&chosen); err != nil {
-			if fallback, ok := fetchLatestReleaseViaRedirect(info, includePrereleases); ok {
+			if fallback, ok := fetchLatestReleaseViaWebFallback(info, includePrereleases); ok {
 				return fallback
 			}
 			info.Error = fmt.Sprintf("failed to decode release: %v", err)
