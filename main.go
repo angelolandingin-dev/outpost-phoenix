@@ -23,9 +23,10 @@ var versionFile string
 // not overridden, the embedded VERSION file supplies them so a local `go build`
 // cannot ship a stale version number.
 var (
-	AppVersion = ""
-	RepoOwner  = "angelolandingin-dev"
-	RepoName   = "outpost-phoenix"
+	AppVersion  = ""
+	RepoOwner   = "angelolandingin-dev"
+	RepoName    = "outpost-phoenix"
+	KlipyAPIKey = ""
 )
 
 func main() {

@@ -81,7 +81,7 @@ jobs:
           go build \
             -tags desktop,production \
             -trimpath \
-            -ldflags "-s -w -H windowsgui -X main.AppVersion=${{ steps.version.outputs.version }}" \
+            -ldflags "-s -w -H windowsgui -X main.AppVersion=${{ steps.version.outputs.version }} -X main.KlipyAPIKey=${{ secrets.KLIPY_API_KEY }}" \
             -o dist/Outpost-Phoenix-windows-amd64.exe .
 
       - name: Build Windows Installer (NSIS)
